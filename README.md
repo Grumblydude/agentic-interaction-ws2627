@@ -18,15 +18,56 @@ Environment variables take precedence over `.env`.
 
 ## Run
 
-From the repository root:
+Every run needs `CONDITION`, either `preview` or `direct`. Without it, or with any other value,
+the agent stops with an error message and exit code 1 before doing anything.
+
+From the repository root (bash):
 
 ```bash
-python -m agent "How do I get to Munich on 29 Oct 2026, and do I need an umbrella?"
+CONDITION=preview python -m agent "Block one hour of buffer for me on 29 Oct 2026 at 17:00."
+CONDITION=direct python -m agent "Block one hour of buffer for me on 29 Oct 2026 at 17:00."
+```
+
+PowerShell:
+
+```powershell
+$env:CONDITION="preview"; python -m agent "Block one hour of buffer for me on 29 Oct 2026 at 17:00."
+$env:CONDITION="direct";  python -m agent "Block one hour of buffer for me on 29 Oct 2026 at 17:00."
 ```
 
 The answer is printed to standard output, with exit code 0. If the run ends without an answer
 (step limit reached, model unusable, missing settings), the message goes to standard error and
 the exit code is 1.
+
+### The two conditions
+
+The conditions differ only in what the user sees and decides around tool calls
+(`agent/oversight.py`). System prompt, tools and model are the same, and the model never learns
+which condition it runs in. Plan, questions and report go to standard error, so standard output
+keeps only the answer.
+
+| | `CONDITION=preview` | `CONDITION=direct` |
+|---|---|---|
+| Before a step | Shows the plan: every tool call of the step, irreversible ones marked `[asks first]` | Nothing |
+| Irreversible call | Asks `Run create_event(...)? [y/N]`, one call at a time | Runs it |
+| After a step | Nothing | Reports what was done: `Done: 1. create_event(...) - ok` |
+| Reading tools | Run without asking | Run without asking |
+
+**Answers in preview.** `y`, `yes`, `j` or `ja` approve (any case). Anything else, an empty line
+or no input at all (end of input) means *not approved*: the call is not carried out, the model gets
+`{"approved": false, ...}` as the tool result and keeps planning, and the run ends normally.
+`AUTO_APPROVE=1` approves every irreversible call without asking (still logged), e.g. for
+scripted runs.
+
+**Irreversible tools** are defined in one place: `IRREVERSIBLE_TOOLS` in
+`agent/tools/__init__.py`. The approval step decides on these tools only. So far that is
+`create_event`, because the agent has no tool to remove an appointment once it is written.
+
+**Amershi guidelines.** The approval dialog violates G9 *Support efficient correction*: the user can
+only answer yes or no, so changing the time or title of a planned appointment means refusing it
+and asking the agent again. It also violates G11 *Make clear why the system did what it did*,
+because the question shows which call will run but not why the agent chose it or what it found
+before.
 
 ### Interactive chat
 
@@ -42,8 +83,12 @@ to start a fresh conversation and `exit` to quit.
 
 `python -m agent "<question>"` is not affected: one task, one run, one log, as before.
 
-On Windows, `.\chat.bat` (or a double-click) checks Python, creates `.venv` if needed, installs
-missing packages, activates `.venv` and starts the chat.
+In preview, the approval questions come up inside the chat and are answered on the same line
+as a question would be.
+
+On Windows, `.\chat.bat preview` or `.\chat.bat direct` checks Python, creates `.venv` if needed,
+installs missing packages, activates `.venv` and starts the chat in that condition. Without an
+argument it uses `CONDITION` from the environment or `.env`, and stops if there is none.
 
 ## How it works
 
@@ -54,6 +99,16 @@ missing packages, activates `.venv` and starts the chat.
 | `get_calendar_day(date)` | `calendar/{date}.json` | Appointments of one day |
 | `get_weather(city, date)` | `weather/{city}/{date}.json` | Condition, temperature, rain probability, wind |
 | `get_connections(origin, destination, date)` | `transit/{origin}/{destination}/{date}.json` | Trains: departure, arrival, changes, price |
+
+One tool writes, and it never touches the mock data:
+
+| Tool | Writes to | For |
+|---|---|---|
+| `create_event(date, start, end, title, location?)` | `var/calendar.jsonl` (in `.gitignore`) | One JSON line per appointment, with the fields of the mock data: `id`, `date`, `start`, `end`, `all_day`, `title`, `location` |
+
+Calendar lookups still read only the mock data, so a created appointment does not show up in
+`get_calendar_day`. Times are `HH:MM` (24 h), the end must be after the start on the same day;
+invalid arguments write nothing and go back to the model as an error.
 
 At startup the agent reads `index.json` and `context.json` and adds what it finds to the system
 prompt (`agent/facts.py`). Nothing of it is written into the code:
@@ -115,21 +170,39 @@ not as a failure.
 | `agent/tools/calendar.py` | `get_calendar_day(date)` |
 | `agent/tools/weather.py` | `get_weather(city, date)` |
 | `agent/tools/transit.py` | `get_connections(origin, destination, date)` |
-| `agent/tools/args.py` | Shared checks for dates and place ids |
+| `agent/tools/create_event.py` | `create_event(...)`, the one tool that writes |
+| `agent/tools/__init__.py` | `ALL_TOOLS`, and `IRREVERSIBLE_TOOLS`: the one place that says which tools need approval |
+| `agent/tools/args.py` | Shared checks for dates, times, texts and place ids |
+| `agent/oversight.py` | The approval step: preview (plan, questions) or direct (report) |
+| `agent/local_calendar.py` | Appends appointments to `var/calendar.jsonl` |
 | `agent/facts.py` | Places and home from the data, for the system prompt |
 | `agent/data.py` | Reads JSON from `DATA_BASE_URL`; 404 becomes "no data" |
-| `agent/config.py` | Reads settings from the environment and `.env` |
+| `agent/config.py` | Reads settings and `CONDITION` from the environment and `.env` |
 | `agent/runlog.py` | Writes the JSONL run log |
 
 **Adding a tool:** write its handler and `Tool` in a new module under `agent/tools/` (see
-`calendar.py`), add it to `ALL_TOOLS` in `agent/tools/__init__.py` and add tests. The loop stays
-as it is.
+`calendar.py`), add it to `ALL_TOOLS` in `agent/tools/__init__.py` and add tests. If it changes
+something that cannot be taken back (send a message, book a ticket, delete a note), also add its
+name to `IRREVERSIBLE_TOOLS`. The loop and the approval step stay as they are.
 
 ## Logs
 
 Each run writes its own file `logs/<timestamp>_<run>.jsonl`, one JSON object per line with the
 fields `ts`, `run_id`, `event` (`user_task`, `tool_call`, `tool_result`, `final`, `error`),
-`tool`, `args`, `ok`, `model` and `duration_ms`. `logs/` is not committed.
+`tool`, `args`, `ok`, `model`, `duration_ms` and `condition`. `logs/` is not committed.
+
+`condition` is on every line: `preview` or `direct`, or `null` on the error line of a run that did
+not start because `CONDITION` was missing or invalid.
+
+In preview, every irreversible call adds two events between its `tool_call` and `tool_result`:
+
+| Event | Fields |
+|---|---|
+| `approval_request` | `tool`, `args`, `step` |
+| `approval_granted` / `approval_denied` | `tool`, `args`, `step`, `answer` (what was typed, `null` for no input), `auto` (`true` with `AUTO_APPROVE=1`), `duration_ms` (how long the user took) |
+
+After `approval_denied`, the `tool_result` has `ok: false` and the result the model got,
+`{"approved": false, ...}`. Direct runs have no approval events.
 
 Additional fields show how a run went:
 
@@ -158,6 +231,9 @@ cost no tokens. GitHub Actions runs them on every push (`.github/workflows/tests
 
 | File | Covers |
 |---|---|
+| `tests/test_conditions.py` | The pass criteria of exercise 5 through `main()`: asking, denial, report, same prompt and tools in both conditions, no run without `CONDITION` |
+| `tests/test_oversight.py` | The approval step on its own: plan, questions, answers, `AUTO_APPROVE`, approval events |
+| `tests/test_create_event.py` | Writing appointments, argument checks, mock data untouched |
 | `tests/test_loop.py` | Several steps, two different tools in one task, step limit, every kind of error along the way |
 | `tests/test_cli.py` | Exit codes, stdout/stderr and the last log line; the chat keeps one conversation |
 | `tests/test_tools.py` | Calendar tool, argument checks, toolbox error handling |
@@ -167,8 +243,11 @@ cost no tokens. GitHub Actions runs them on every push (`.github/workflows/tests
 | `tests/test_model.py` | Mapping SDK replies, temporary vs. permanent SDK errors |
 | `tests/test_live.py` | End to end against the real model; only with `AGENT_LIVE_TESTS=1` |
 
-The live tests make real model calls. The free tier allows 8,000 tokens per minute, so run them
-on their own:
+The tests never read your `.env` and run in the direct condition unless a test sets another one.
+
+The live tests make real model calls in both conditions; the buffer tests add appointments to
+your real `var/calendar.jsonl`. The free tier allows 8,000 tokens per minute, so run them on their
+own:
 
 ```bash
 AGENT_LIVE_TESTS=1 python -m pytest tests/test_live.py      # PowerShell: $env:AGENT_LIVE_TESTS=1
@@ -176,10 +255,14 @@ AGENT_LIVE_TESTS=1 python -m pytest tests/test_live.py      # PowerShell: $env:A
 
 ### Tasks to try by hand
 
-Check the log after each run: which tools were called, with which arguments, and how it ended.
+Set `CONDITION` first. Check the log after each run: which tools were called, with which
+arguments, and how it ended.
 
 | Task | What the log should show |
 |---|---|
+| `"Block one hour of buffer for me on 29 Oct 2026 at 17:00."` in preview, answer `y` | `approval_request`, `approval_granted`, then `create_event` with `ok: true`; one new line in `var/calendar.jsonl` |
+| Same in preview, answer `n` or just Enter | `approval_denied`, `tool_result` with `approved: false`, `final`; nothing new in `var/calendar.jsonl` |
+| Same in direct | No approval events; `Done:` report on standard error; one new line in `var/calendar.jsonl` |
 | `"How do I get to Munich on 29 Oct 2026, and do I need an umbrella?"` | `get_connections` (ulm → muenchen) and `get_weather`, then `final` naming a train and the weather |
 | `"How do I get back from Munich to Ulm on 30 Oct 2026, and will it rain in Munich?"` | Both results with `no_data: true`; the answer says both are unknown, with no times or weather |
 | `"What is the weather in Berlin on 29 Oct 2026?"` | No values: the answer says there is no data for Berlin |

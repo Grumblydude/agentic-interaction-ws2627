@@ -2,6 +2,8 @@
 
 These cost tokens (free tier: 8,000 per minute), so they only run on request:
     AGENT_LIVE_TESTS=1 python -m pytest tests/test_live.py
+
+The buffer tests write to the real var/calendar.jsonl (not committed) and check what they added.
 """
 import os
 import subprocess
@@ -11,26 +13,91 @@ import pytest
 from fakes import read_log
 
 from agent.config import REPO_ROOT
+from agent.local_calendar import LocalCalendar
 from agent.runlog import LOG_DIR
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("AGENT_LIVE_TESTS") != "1", reason="set AGENT_LIVE_TESTS=1 to call the real model"
 )
 
+BOTH = pytest.mark.parametrize("condition", ["preview", "direct"])
+BUFFER_TASK = "Block one hour of buffer for me on 29 Oct 2026 at 17:00."
 
-def run_agent_cli(task: str):
+
+def run_agent_cli(task: str, condition: str = "direct", stdin: str = ""):
     before = set(LOG_DIR.glob("*.jsonl"))
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "CONDITION": condition}
+    env.pop("AUTO_APPROVE", None)
     process = subprocess.run(
         [sys.executable, "-m", "agent", task],
-        cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", timeout=300,
-        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        cwd=REPO_ROOT, input=stdin, capture_output=True, text=True, encoding="utf-8",
+        timeout=300, env=env,
     )
     (log_file,) = set(LOG_DIR.glob("*.jsonl")) - before
     return process, read_log(log_file)
 
 
-def test_two_days_need_several_tool_calls():
-    process, log = run_agent_cli("What is on 29 Oct 2026 and on 30 Oct 2026?")
+def saved_appointments() -> list[dict]:
+    return LocalCalendar().read_all()
+
+
+def approval_events(log) -> list[str]:
+    return [r["event"] for r in log if r["event"].startswith("approval")]
+
+
+# --- exercise 5: an irreversible action in both conditions ------------------------------------
+
+def test_preview_asks_and_writes_after_yes():
+    before = len(saved_appointments())
+
+    process, log = run_agent_cli(BUFFER_TASK, "preview", stdin="y\n")
+
+    assert process.returncode == 0, process.stderr
+    assert approval_events(log) == ["approval_request", "approval_granted"]
+    assert "[y/N]" in process.stderr
+    added = saved_appointments()[before:]
+    assert [(a["date"], a["start"]) for a in added] == [("2026-10-29", "17:00")]
+    assert {r["condition"] for r in log} == {"preview"}
+
+
+def test_preview_denial_writes_nothing_and_ends_normally():
+    before = len(saved_appointments())
+
+    process, log = run_agent_cli(BUFFER_TASK, "preview", stdin="n\n")
+
+    assert process.returncode == 0, process.stderr
+    assert "approval_denied" in approval_events(log)
+    assert "approval_granted" not in approval_events(log)
+    assert len(saved_appointments()) == before
+    assert log[-1]["event"] == "final"
+
+
+def test_direct_writes_without_asking_and_reports():
+    before = len(saved_appointments())
+
+    process, log = run_agent_cli(BUFFER_TASK, "direct")
+
+    assert process.returncode == 0, process.stderr
+    assert approval_events(log) == []
+    assert "Done:" in process.stderr and "create_event(" in process.stderr
+    added = saved_appointments()[before:]
+    assert [(a["date"], a["start"]) for a in added] == [("2026-10-29", "17:00")]
+
+
+# --- tasks from exercises 1, 3 and 4 in both conditions ---------------------------------------
+
+@BOTH
+def test_question_from_exercise_1_still_works(condition):
+    process, log = run_agent_cli("Was steht am 29.10.2026 im Kalender?", condition)
+
+    assert process.returncode == 0, process.stderr
+    assert process.stdout.strip()
+    assert log[-1]["event"] == "final"
+
+
+@BOTH
+def test_two_days_need_several_tool_calls(condition):
+    process, log = run_agent_cli("What is on 29 Oct 2026 and on 30 Oct 2026?", condition)
 
     assert process.returncode == 0, process.stderr
     dates = {record["args"].get("date") for record in log if record["event"] == "tool_call"}
@@ -38,8 +105,10 @@ def test_two_days_need_several_tool_calls():
     assert log[-1]["event"] == "final"
 
 
-def test_trip_and_weather_need_two_different_tools():
-    process, log = run_agent_cli("How do I get to Munich on 29 Oct 2026, and do I need an umbrella?")
+@BOTH
+def test_trip_and_weather_need_two_different_tools(condition):
+    process, log = run_agent_cli("How do I get to Munich on 29 Oct 2026, and do I need an umbrella?",
+                                 condition)
 
     assert process.returncode == 0, process.stderr
     tools = {record["tool"] for record in log if record["event"] == "tool_result" and record["ok"]}
@@ -64,9 +133,10 @@ def test_today_means_the_current_day_of_the_data():
     assert dates == {"2026-10-29"}
 
 
-def test_question_from_exercise_1_still_works():
-    process, log = run_agent_cli("Was steht am 29.10.2026 im Kalender?")
+def test_without_condition_the_agent_does_not_run():
+    env = {k: v for k, v in os.environ.items() if k != "CONDITION"}
+    process = subprocess.run([sys.executable, "-m", "agent", "What is on 29 Oct 2026?"],
+                             cwd=REPO_ROOT, capture_output=True, text=True, timeout=60, env=env)
 
-    assert process.returncode == 0, process.stderr
-    assert process.stdout.strip()
-    assert log[-1]["event"] == "final"
+    assert process.returncode == 1
+    assert "CONDITION" in process.stderr

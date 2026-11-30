@@ -9,6 +9,8 @@ from .base import ToolError
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # Place ids end up in the URL path, so only plain ids like "ulm" or "muenchen" are allowed.
 _PLACE_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+# 24-hour HH:MM, as in the mock data.
+_TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
 
 def require_date(args: dict, key: str = "date") -> str:
@@ -20,6 +22,29 @@ def require_date(args: dict, key: str = "date") -> str:
     except ValueError:
         raise ToolError(f"Invalid {key} {day!r}, no such day.") from None
     return day
+
+
+def require_time(args: dict, key: str) -> str:
+    value = args.get(key)
+    if not isinstance(value, str) or not _TIME.fullmatch(value):
+        raise ToolError(f"Invalid {key} {value!r}, expected HH:MM in 24-hour time, e.g. 17:00.")
+    return value
+
+
+def require_text(args: dict, key: str) -> str:
+    value = args.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ToolError(f"Missing {key}.")
+    return value.strip()
+
+
+def optional_text(args: dict, key: str) -> str | None:
+    value = args.get(key)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if not isinstance(value, str):
+        raise ToolError(f"Invalid {key} {value!r}, expected text.")
+    return value.strip()
 
 
 def known_places(data: DataSource) -> dict[str, str]:

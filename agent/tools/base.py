@@ -3,14 +3,23 @@ from dataclasses import dataclass
 from typing import Callable, Iterable
 
 from ..data import DataError, DataSource
+from ..local_calendar import AppointmentStore
 
 
 class ToolError(Exception):
     """An expected failure of a tool, e.g. invalid arguments. The message goes back to the model."""
 
 
-# A handler gets the parsed arguments and the data source and returns a JSON-serialisable dict.
-Handler = Callable[[dict, DataSource], dict]
+@dataclass(frozen=True)
+class ToolContext:
+    """What tools may use: the read-only mock data, and the store new appointments go to."""
+
+    data: DataSource
+    calendar: AppointmentStore | None = None
+
+
+# A handler gets the parsed arguments and the context and returns a JSON-serialisable dict.
+Handler = Callable[[dict, ToolContext], dict]
 
 
 @dataclass(frozen=True)
@@ -39,15 +48,16 @@ class ToolOutcome:
 
 
 class Toolbox:
-    """The tools of one run, together with the data source they read from."""
+    """The tools of one run, together with the data they read and the store they write to."""
 
-    def __init__(self, tools: Iterable[Tool], data: DataSource):
+    def __init__(self, tools: Iterable[Tool], data: DataSource,
+                 calendar: AppointmentStore | None = None):
         self._tools: dict[str, Tool] = {}
         for tool in tools:
             if tool.name in self._tools:
                 raise ValueError(f"Duplicate tool name {tool.name!r}.")
             self._tools[tool.name] = tool
-        self._data = data
+        self._context = ToolContext(data=data, calendar=calendar)
 
     def schemas(self) -> list[dict]:
         return [tool.schema() for tool in self._tools.values()]
@@ -59,7 +69,7 @@ class Toolbox:
             available = ", ".join(self._tools) or "none"
             return ToolOutcome(False, {"error": f"Unknown tool {name!r}. Available tools: {available}."})
         try:
-            return ToolOutcome(True, tool.handler(args, self._data))
+            return ToolOutcome(True, tool.handler(args, self._context))
         except (ToolError, DataError) as err:
             return ToolOutcome(False, {"error": str(err)})
         except Exception as err:  # a bug in one tool must not end the whole run

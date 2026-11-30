@@ -9,6 +9,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 REQUIRED = ("OPENAI_BASE_URL", "MODEL", "OPENAI_API_KEY", "DATA_BASE_URL")
 
+# The two study conditions. Only the approval step differs between them (agent/oversight.py).
+CONDITIONS = ("preview", "direct")
+
 
 @dataclass(frozen=True)
 class Config:
@@ -18,9 +21,31 @@ class Config:
     data_base_url: str
 
 
-def load_config() -> Config:
+@dataclass(frozen=True)
+class RunSettings:
+    condition: str      # "preview" or "direct"
+    auto_approve: bool  # AUTO_APPROVE=1: preview approves without asking
+
+
+def _load_env() -> None:
     # override=False: variables already set in the environment win over .env.
     load_dotenv(REPO_ROOT / ".env", override=False)
+
+
+def load_run_settings() -> RunSettings:
+    """CONDITION and AUTO_APPROVE. RuntimeError if CONDITION is missing or not a known condition."""
+    _load_env()
+    condition = os.environ.get("CONDITION")
+    if condition not in CONDITIONS:
+        found = "is not set" if condition is None else f"is {condition!r}"
+        raise RuntimeError(
+            f"CONDITION {found}. Set CONDITION=preview or CONDITION=direct to start the agent."
+        )
+    return RunSettings(condition=condition, auto_approve=os.environ.get("AUTO_APPROVE") == "1")
+
+
+def load_config() -> Config:
+    _load_env()
     missing = [name for name in REQUIRED if not os.environ.get(name)]
     if missing:
         raise RuntimeError(f"Missing settings: {', '.join(missing)} (see .env.example)")

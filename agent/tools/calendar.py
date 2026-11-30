@@ -1,12 +1,11 @@
 """get_calendar_day: all appointments of one day."""
-from ..data import DataSource
 from .args import require_date
-from .base import Tool
+from .base import Tool, ToolContext
 
 
-def get_calendar_day(args: dict, data: DataSource) -> dict:
+def get_calendar_day(args: dict, ctx: ToolContext) -> dict:
     day = require_date(args)
-    result = data.get_json(f"calendar/{day}.json")
+    result = ctx.data.get_json(f"calendar/{day}.json")
     if result is None:
         return {"date": day, "no_data": True, "message": NO_DATA_MESSAGE}
     return result

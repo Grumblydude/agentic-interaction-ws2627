@@ -1,7 +1,10 @@
 @echo off
 rem Checks the setup, installs what is missing, activates .venv and starts the chat.
+rem Usage: chat.bat preview   or   chat.bat direct
+rem Without an argument, CONDITION from the environment or .env is used; the agent stops if none is set.
 setlocal
 cd /d "%~dp0"
+if not "%~1"=="" set "CONDITION=%~1"
 
 python -c "import sys; sys.exit(sys.version_info < (3, 11))" 2>nul
 if errorlevel 1 (

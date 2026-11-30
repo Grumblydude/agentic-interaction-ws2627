@@ -31,9 +31,11 @@ class ScriptedModel:
         self.replies = list(replies)
         self.repeat_last = repeat_last
         self.requests: list[list[dict]] = []
+        self.tool_schemas: list[list[dict]] = []
 
     def complete(self, messages: list[dict], tools: list[dict]) -> ModelReply:
         self.requests.append([dict(message) for message in messages])
+        self.tool_schemas.append(tools)
         if not self.replies:
             raise AssertionError("ScriptedModel ran out of replies.")
         reply = self.replies[0] if self.repeat_last and len(self.replies) == 1 else self.replies.pop(0)
@@ -56,6 +58,14 @@ def tool_calls(*calls: tuple[str, dict]) -> ModelReply:
         ToolCall(id=f"call_{i}_{name}", name=name, arguments=json.dumps(args))
         for i, (name, args) in enumerate(calls)
     ))
+
+
+BUFFER = {"date": "2026-10-29", "start": "17:00", "end": "18:00", "title": "Buffer"}
+
+
+def create_event_calls(*appointments: dict) -> ModelReply:
+    """A model reply that calls create_event once per appointment, all in one step."""
+    return tool_calls(*(("create_event", appointment) for appointment in appointments))
 
 
 def raw_call(name: str, arguments: str, call_id: str = "call_raw") -> ModelReply:

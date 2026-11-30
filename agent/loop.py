@@ -6,14 +6,18 @@ or with an AgentError when the step limit is reached or the model cannot be used
 """
 import json
 import time
+from typing import Sequence
 
 from .model import ChatModel, ModelError, ToolCall
+from .oversight import NOT_APPROVED, Oversight, PlannedCall, Unsupervised
 from .runlog import RunLog
 from .tools import Toolbox, ToolOutcome
 
+# The same in both conditions: the model must not learn whether it runs in preview or direct.
 SYSTEM_PROMPT = (
     "You are a personal assistant with tools for the user's calendar, the weather and train "
-    "connections. Look up every fact you state with a tool; for several days or places, call "
+    "connections. You can also create appointments, but only when the user asks for it. "
+    "Look up every fact you state with a tool; for several days or places, call "
     "the tool once per day or place. For the weather on a trip, check both the start and the destination. "
     "Never guess or invent appointments, trains, times, prices "
     "or weather. If a tool returns an error, retry with corrected arguments or say what could "
@@ -21,8 +25,9 @@ SYSTEM_PROMPT = (
     "is unknown instead of filling the gap. In the calendar, an empty list of events means the "
     "day is free, which is not the same as no_data. When you have everything, answer briefly "
     "in plain text without Markdown, with the times, titles, trains and places that matter. "
-    "Always answer in the language of the user's question, even if the data is in another "
-    "language: translate data values such as 'Regen' or 'Schauer'."
+    "Always answer in the language of the user's latest message, even if data, tool results "
+    "or place names are in another language: translate data values such as 'Regen' or "
+    "'Schauer'. If an action was not carried out, say so plainly."
 )
 
 # Upper bound on model calls per run, so a model that keeps calling tools cannot loop forever.
@@ -44,14 +49,17 @@ def elapsed_ms(start: float) -> int:
 
 def run_agent(task: str, model: ChatModel, toolbox: Toolbox, log: RunLog,
               max_steps: int = MAX_STEPS, facts: str = "",
-              messages: list[dict] | None = None) -> str:
+              messages: list[dict] | None = None, oversight: Oversight | None = None) -> str:
     """Runs the task to an answer and returns it, or raises AgentError.
 
     `facts` is appended to the system prompt, e.g. which places have data (see facts.py).
     `messages` continues an earlier conversation (the chat): pass the same list for every
     follow-up. It is extended in place with the task, the tool calls and the answer.
     The step limit applies to each task on its own.
+    `oversight` is the approval step of the condition (see oversight.py); without one,
+    every call runs without asking.
     """
+    oversight = oversight or Unsupervised()
     if messages is None:
         messages = []
     if not messages:
@@ -73,8 +81,7 @@ def run_agent(task: str, model: ChatModel, toolbox: Toolbox, log: RunLog,
 
         if reply.tool_calls:
             messages.append(reply.as_message())
-            for call in reply.tool_calls:
-                messages.append(_run_tool_call(call, toolbox, log, step, model_ms))
+            messages.extend(_run_step(reply.tool_calls, toolbox, oversight, log, step, model_ms))
             continue
 
         if reply.content:
@@ -88,22 +95,44 @@ def run_agent(task: str, model: ChatModel, toolbox: Toolbox, log: RunLog,
     raise AgentError(f"No final answer after {max_steps} steps.", reason="step_limit", steps=max_steps)
 
 
-def _run_tool_call(call: ToolCall, toolbox: Toolbox, log: RunLog, step: int, model_ms: int) -> dict:
-    """Runs one tool call, logs it and returns the tool message for the conversation."""
-    args, problem = _parse_arguments(call.arguments)
-    extra = {"raw_arguments": call.arguments} if problem else {}
-    log.write("tool_call", tool=call.name, args=args, duration_ms=model_ms, step=step, **extra)
+def _run_step(calls: Sequence[ToolCall], toolbox: Toolbox, oversight: Oversight, log: RunLog,
+              step: int, model_ms: int) -> list[dict]:
+    """Runs the tool calls of one step under the oversight of the condition.
 
-    start = time.perf_counter()
-    outcome = ToolOutcome(False, {"error": problem}) if problem else toolbox.run(call.name, args)
-    log.write("tool_result", tool=call.name, args=args, ok=outcome.ok,
-              duration_ms=elapsed_ms(start), step=step, result=outcome.result)
+    Returns one tool message per call, in order. A refused call is not run; the model gets
+    NOT_APPROVED as its result and keeps planning.
+    """
+    parsed = [(call, *_parse_arguments(call.arguments)) for call in calls]
+    planned = [PlannedCall(call.name, args, invalid=problem is not None)
+               for call, args, problem in parsed]
+    oversight.before_step(step, planned)
 
-    return {
-        "role": "tool",
-        "tool_call_id": call.id,
-        "content": json.dumps(outcome.result, ensure_ascii=False),
-    }
+    done: list[tuple[PlannedCall, ToolOutcome]] = []
+    tool_messages = []
+    for (call, args, problem), plan in zip(parsed, planned):
+        extra = {"raw_arguments": call.arguments} if problem else {}
+        log.write("tool_call", tool=call.name, args=args, duration_ms=model_ms, step=step, **extra)
+
+        if problem:
+            outcome, duration = ToolOutcome(False, {"error": problem}), None
+        elif not oversight.approve(step, plan):
+            outcome, duration = NOT_APPROVED, None
+        else:
+            start = time.perf_counter()
+            outcome = toolbox.run(call.name, args)
+            duration = elapsed_ms(start)  # without the time the user took to decide
+        log.write("tool_result", tool=call.name, args=args, ok=outcome.ok,
+                  duration_ms=duration, step=step, result=outcome.result)
+
+        done.append((plan, outcome))
+        tool_messages.append({
+            "role": "tool",
+            "tool_call_id": call.id,
+            "content": json.dumps(outcome.result, ensure_ascii=False),
+        })
+
+    oversight.after_step(step, done)
+    return tool_messages
 
 
 def _parse_arguments(text: str) -> tuple[dict, str | None]:

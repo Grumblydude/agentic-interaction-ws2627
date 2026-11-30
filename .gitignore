@@ -11,3 +11,6 @@ __pycache__/
 
 # Tests
 .pytest_cache/
+
+# Appointments the agent creates (var/calendar.jsonl)
+var/

@@ -1,7 +1,6 @@
 """get_connections: train connections between two places on one day."""
-from ..data import DataSource
 from .args import known_places, require_date, require_place, unknown_place
-from .base import Tool, ToolError
+from .base import Tool, ToolContext, ToolError
 
 NO_DATA_MESSAGE = (
     "There are no connections in the data for this route and day, so they are unknown. "
@@ -9,9 +8,9 @@ NO_DATA_MESSAGE = (
 )
 
 
-def get_connections(args: dict, data: DataSource) -> dict:
+def get_connections(args: dict, ctx: ToolContext) -> dict:
     day = require_date(args)
-    places = known_places(data)
+    places = known_places(ctx.data)
     origin, origin_known = require_place(args, "origin", places)
     destination, destination_known = require_place(args, "destination", places)
     if not origin_known:
@@ -21,7 +20,7 @@ def get_connections(args: dict, data: DataSource) -> dict:
     if origin == destination:
         raise ToolError("origin and destination are the same place.")
 
-    result = data.get_json(f"transit/{origin}/{destination}/{day}.json")
+    result = ctx.data.get_json(f"transit/{origin}/{destination}/{day}.json")
     if result is None:
         return {"origin": origin, "destination": destination, "date": day,
                 "no_data": True, "message": NO_DATA_MESSAGE}
