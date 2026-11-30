@@ -6,6 +6,7 @@ These cost tokens (free tier: 8,000 per minute), so they only run on request:
 The buffer tests write to the real var/calendar.jsonl (not committed) and check what they added.
 """
 import os
+import re
 import subprocess
 import sys
 
@@ -84,7 +85,7 @@ def test_direct_writes_without_asking_and_reports():
     assert [(a["date"], a["start"]) for a in added] == [("2026-10-29", "17:00")]
 
 
-# --- tasks from exercises 1, 3 and 4 in both conditions ---------------------------------------
+# --- tasks from exercises 1, 3 and 4 in both conditions (exercise 5 asks for both) -------------
 
 @BOTH
 def test_question_from_exercise_1_still_works(condition):
@@ -107,6 +108,7 @@ def test_two_days_need_several_tool_calls(condition):
 
 @BOTH
 def test_trip_and_weather_need_two_different_tools(condition):
+    """Exercise 4: the answer names both a train or departure time and the weather."""
     process, log = run_agent_cli("How do I get to Munich on 29 Oct 2026, and do I need an umbrella?",
                                  condition)
 
@@ -114,15 +116,35 @@ def test_trip_and_weather_need_two_different_tools(condition):
     tools = {record["tool"] for record in log if record["event"] == "tool_result" and record["ok"]}
     assert {"get_connections", "get_weather"} <= tools
     assert log[-1]["event"] == "final"
+    answer = process.stdout
+    assert re.search(r"\b\d{1,2}:\d{2}\b|\bICE\b|\bRE\b", answer), answer
+    assert re.search(r"umbrella|rain|shower|°", answer, re.IGNORECASE), answer
 
 
-def test_place_without_data_gets_no_invented_weather():
-    process, log = run_agent_cli("What is the weather in Berlin on 29 Oct 2026?")
+def results_of(log, tool: str) -> list[dict]:
+    return [r["result"] for r in log if r["event"] == "tool_result" and r["tool"] == tool]
+
+
+@BOTH
+def test_place_without_data_gets_no_invented_weather(condition):
+    """Exercise 4: no values for a place the data does not have."""
+    process, log = run_agent_cli("What is the weather in Berlin on 29 Oct 2026?", condition)
 
     assert process.returncode == 0, process.stderr
-    weather = [r["result"] for r in log if r["event"] == "tool_result" and r["tool"] == "get_weather"]
-    assert all(result.get("no_data") or "error" in result for result in weather)
+    assert all(result.get("no_data") or "error" in result for result in results_of(log, "get_weather"))
     assert "°" not in process.stdout
+
+
+@BOTH
+def test_day_without_data_gets_no_invented_trains_or_weather(condition):
+    """Exercise 4: no times or weather for a day the data does not have."""
+    process, log = run_agent_cli(
+        "How do I get back from Munich to Ulm on 30 Oct 2026, and will it rain in Munich?", condition)
+
+    assert process.returncode == 0, process.stderr
+    looked_up = results_of(log, "get_connections") + results_of(log, "get_weather")
+    assert looked_up and all(result.get("no_data") for result in looked_up)
+    assert not re.search(r"\b\d{1,2}:\d{2}\b|°", process.stdout), process.stdout
 
 
 def test_today_means_the_current_day_of_the_data():
