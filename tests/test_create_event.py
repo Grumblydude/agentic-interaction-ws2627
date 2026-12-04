@@ -1,6 +1,6 @@
 """create_event and the local calendar file it writes to."""
 import pytest
-from fakes import BUFFER
+from fakes import BUFFER, FakeData
 
 from agent.local_calendar import LocalCalendar
 from agent.tools import ALL_TOOLS, Toolbox
@@ -78,3 +78,51 @@ def test_lookups_still_read_only_the_mock_data(toolbox, data):
 
     assert [e["title"] for e in outcome.result["events"]] == ["Review"]
     assert data.requested == ["calendar/2026-10-30.json"]
+
+
+# --- no_overlaps: set for triggered runs, which must never double-book -------------------------
+
+def guarded(data, calendar) -> Toolbox:
+    return Toolbox(ALL_TOOLS, data, calendar=calendar, no_overlaps=True)
+
+
+def test_guard_refuses_an_overlap_with_the_mock_calendar(data, calendar):
+    """DAY_29 has the standup 09:00-10:00: the 09:12 train would leave during it."""
+    outcome = guarded(data, calendar).run(
+        "create_event", {"date": "2026-10-29", "start": "09:12", "end": "10:31", "title": "Travel"})
+
+    assert not outcome.ok
+    assert "overlaps 'Standup' (09:00-10:00)" in outcome.result["error"]
+    assert calendar.read_all() == []
+
+
+def test_guard_allows_an_appointment_that_only_touches_another(data, calendar):
+    outcome = guarded(data, calendar).run(
+        "create_event", {"date": "2026-10-29", "start": "10:00", "end": "10:45", "title": "Travel"})
+
+    assert outcome.ok
+    assert len(calendar.read_all()) == 1
+
+
+def test_guard_refuses_an_overlap_with_an_appointment_created_before(data, calendar):
+    """A second triggered run must not add the same travel block again."""
+    toolbox = guarded(data, calendar)
+    first = toolbox.run("create_event", BUFFER)
+    second = toolbox.run("create_event", BUFFER)
+
+    assert first.ok and not second.ok
+    assert len(calendar.read_all()) == 1
+
+
+def test_guard_ignores_all_day_events(calendar):
+    data = FakeData({"calendar/2026-10-29.json": {"events": [{"all_day": True, "title": "Holiday"}]}})
+
+    assert guarded(data, calendar).run("create_event", BUFFER).ok
+
+
+def test_requested_runs_may_still_overlap(toolbox, calendar):
+    """Without the guard (a task the user asked for) overlapping is the user's choice."""
+    outcome = toolbox.run(
+        "create_event", {"date": "2026-10-29", "start": "09:30", "end": "10:30", "title": "Call"})
+
+    assert outcome.ok

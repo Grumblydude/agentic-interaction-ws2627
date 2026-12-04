@@ -90,6 +90,60 @@ On Windows, `.\chat.bat preview` or `.\chat.bat direct` checks Python, creates `
 installs missing packages, activates `.venv` and starts the chat in that condition. Without an
 argument it uses `CONDITION` from the environment or `.env`, and stops if there is none.
 
+### Context trigger
+
+`python -m agent --trigger` gets no task. It runs once and ends by itself, like a cron entry
+would start it: no service, no loop. Two calls, outside and inside the quiet hours:
+
+```bash
+CONDITION=direct python -m agent --trigger                        # now 07:20 from context.json
+NOW=2026-10-29T23:10 CONDITION=direct python -m agent --trigger   # inside quiet hours
+```
+
+PowerShell:
+
+```powershell
+$env:CONDITION="direct"; Remove-Item Env:NOW -ErrorAction Ignore; python -m agent --trigger
+$env:CONDITION="direct"; $env:NOW="2026-10-29T23:10"; python -m agent --trigger
+```
+
+On every run the agent reads `context.json` from `DATA_BASE_URL` (`now`, `quiet_hours`,
+`signals`). `NOW` (same format as `now`) replaces the time from the context, for the rule and for
+the model. Then the code, not the model, decides (`agent/trigger.py`):
+
+| Situation | What happens |
+|---|---|
+| Time within `quiet_hours` (`22:00`-`07:00` wraps past midnight: 22:00 and 06:59 are quiet, 07:00 is not) | Nothing. The reason goes to standard output; the model is not called. Exit code 0 |
+| No signal | Nothing, the same way |
+| A signal outside the quiet hours | Each signal becomes a task for the normal agent loop |
+| `context.json` missing or malformed, `NOW` malformed | Error on standard error, exit code 1, nothing done |
+
+Quiet hours are checked first, so a signal never breaks them. `CONDITION` still decides whether
+the agent asks before `create_event` (preview) or acts and reports (direct). In a triggered run,
+`create_event` also refuses any appointment that overlaps one already in the calendar (mock data
+or `var/calendar.jsonl`). An unprompted run therefore never double-books, and a second run does
+not add the same block again.
+
+**With the mock data**, the signal says there is no travel time between the standup in Ulm
+(until 10:00) and the workshop visit in München (from 11:00). Every train Ulm → München on
+29 Oct leaves before 10:00, so there is no feasible solution. The agent looks up the calendar and
+the trains, creates nothing and explains why.
+
+**Without a signal**, test against a local copy of the data (the "Ohne Netz" section of the
+data repository's README) with the signals removed:
+
+```bash
+git clone https://github.com/jhbelz/agentic-interaction-data.git
+cd agentic-interaction-data
+# in v1/context.json set "signals": []
+python -m http.server 8000
+# in a second shell, in this repository:
+DATA_BASE_URL=http://localhost:8000/v1 CONDITION=direct python -m agent --trigger
+```
+
+The answer is "there is no signal in the context ... I do nothing", and the log has
+`decision: "no_signal"`.
+
 ## How it works
 
 ### Tools
@@ -174,10 +228,11 @@ not as a failure.
 | `agent/tools/__init__.py` | `ALL_TOOLS`, and `IRREVERSIBLE_TOOLS`: the one place that says which tools need approval |
 | `agent/tools/args.py` | Shared checks for dates, times, texts and place ids |
 | `agent/oversight.py` | The approval step: preview (plan, questions) or direct (report) |
+| `agent/trigger.py` | `--trigger`: reads the context, the quiet-hours and signal rule, turns a signal into a task |
 | `agent/local_calendar.py` | Appends appointments to `var/calendar.jsonl` |
-| `agent/facts.py` | Places and home from the data, for the system prompt |
+| `agent/facts.py` | Current time (or `NOW`), period, places and home from the data, for the system prompt |
 | `agent/data.py` | Reads JSON from `DATA_BASE_URL`; 404 becomes "no data" |
-| `agent/config.py` | Reads settings and `CONDITION` from the environment and `.env` |
+| `agent/config.py` | Reads settings, `CONDITION` and `NOW` from the environment and `.env` |
 | `agent/runlog.py` | Writes the JSONL run log |
 
 **Adding a tool:** write its handler and `Tool` in a new module under `agent/tools/` (see
@@ -189,10 +244,16 @@ name to `IRREVERSIBLE_TOOLS`. The loop and the approval step stay as they are.
 
 Each run writes its own file `logs/<timestamp>_<run>.jsonl`, one JSON object per line with the
 fields `ts`, `run_id`, `event` (`user_task`, `tool_call`, `tool_result`, `final`, `error`),
-`tool`, `args`, `ok`, `model`, `duration_ms` and `condition`. `logs/` is not committed.
+`tool`, `args`, `ok`, `model`, `duration_ms`, `condition` and `origin`. `logs/` is not committed.
 
 `condition` is on every line: `preview` or `direct`, or `null` on the error line of a run that did
 not start because `CONDITION` was missing or invalid.
+
+`origin` is on every line too: `request` for a task or the chat, `trigger` for
+`python -m agent --trigger`. A triggered run starts with a `trigger` event holding `now`,
+`now_from` (`context` or `NOW`), `quiet_hours`, the `signals` from the context and the `decision`
+(`quiet_hours`, `no_signal` or `signal`). If it does nothing, `final` follows with the reason as
+`answer`. Otherwise every signal gets its own `user_task`, with the `signal` it was made from.
 
 In preview, every irreversible call adds two events between its `tool_call` and `tool_result`:
 
@@ -208,7 +269,8 @@ Additional fields show how a run went:
 
 - `step` on every event inside the loop: which model call it belongs to.
 - How the run ended is always the **last line**: either `final` (with `answer`) or `error` with
-  `fatal: true`, a `reason` (`step_limit`, `model_error`, `config`, `exception`) and `steps`.
+  `fatal: true`, a `reason` (`step_limit`, `model_error`, `config`, `context`, `usage`,
+  `exception`) and `steps`.
 - `error` with `fatal: false` is a failed step the run recovered from.
 - `tool_result` carries the `result` the model saw; `tool_call` with broken arguments also has
   `raw_arguments`.
@@ -231,9 +293,10 @@ cost no tokens. GitHub Actions runs them on every push (`.github/workflows/tests
 
 | File | Covers |
 |---|---|
+| `tests/test_trigger.py` | The pass criteria of exercise 6 through `main(["--trigger"])`: quiet hours (with `NOW` and from the context), no signal, signal to task, nothing created without a feasible train, `origin` and `signal` in the log |
 | `tests/test_conditions.py` | The pass criteria of exercise 5 through `main()`: asking, denial, report, same prompt and tools in both conditions, no run without `CONDITION` |
 | `tests/test_oversight.py` | The approval step on its own: plan, questions, answers, `AUTO_APPROVE`, approval events |
-| `tests/test_create_event.py` | Writing appointments, argument checks, mock data untouched |
+| `tests/test_create_event.py` | Writing appointments, argument checks, mock data untouched, no overlaps in triggered runs |
 | `tests/test_loop.py` | Several steps, two different tools in one task, step limit, every kind of error along the way |
 | `tests/test_cli.py` | Exit codes, stdout/stderr and the last log line; the chat keeps one conversation |
 | `tests/test_tools.py` | Calendar tool, argument checks, toolbox error handling |
@@ -269,6 +332,8 @@ arguments, and how it ended.
 | `"What's the weather tomorrow?"` | `get_weather` for `2026-10-30`, the day after the data's "now" |
 | `"What is on 29 Oct 2026 and on 30 Oct 2026?"` | Two `get_calendar_day` calls, then `final` |
 | `"Was steht am 29.10.2026 im Kalender?"` | The question from exercise 1: one call, then `final` |
+| `--trigger` | `trigger` with `decision: "signal"`, `get_calendar_day` and `get_connections`, no `create_event` that succeeded, `final` saying no train fits; `origin: "trigger"` on every line |
+| `--trigger` with `NOW=2026-10-29T23:10` | Only `trigger` (`decision: "quiet_hours"`) and `final`; no model call |
 | `"What is on 29 Oct 2026 and on 24 Dec 2026?"` | One result with `no_data: true`; the answer says 24 Dec could not be checked, not that it is free |
 | Same task with `DATA_BASE_URL=https://nonexistent.invalid/v1` | `tool_result` with `ok: false`, still a `final` answer, exit code 0 |
 | `"Go through every day from 26 Oct to 8 Nov 2026 one at a time and list all appointments."` | Probably hits the step limit: last line `error`, `reason: "step_limit"`, exit code 1 |

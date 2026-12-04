@@ -99,6 +99,12 @@ DAY_30 = {
 }
 INDEX = {"days": {"first": "2026-10-26", "last": "2026-11-08"}, "cities": {"ulm": "Ulm", "muenchen": "München"}}
 CONTEXT = {"now": "2026-10-29T07:20", "home": "Ulm"}
+TRAVEL_SIGNAL = {"type": "travel_time",
+                 "note": "Zwischen Standup in Ulm (bis 10:00) und Werkstattbesuch in München "
+                         "(ab 11:00) liegt keine Reisezeit im Kalender."}
+# Like context.json of the mock data (exercise 6).
+TRIGGER_CONTEXT = {"now": "2026-10-29T07:20", "quiet_hours": ["22:00", "07:00"], "home": "Ulm",
+                   "signals": [TRAVEL_SIGNAL]}
 WEATHER_MUC_29 = {"city": "München", "date": "2026-10-29", "temp_c": 8, "condition": "Schauer",
                   "rain_probability": 0.6, "wind_kmh": 18}
 CONNECTIONS_ULM_MUC_29 = {

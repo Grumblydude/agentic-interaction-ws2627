@@ -4,8 +4,10 @@ from datetime import date, datetime
 from .data import DataError, DataSource
 
 
-def describe_data(data: DataSource) -> str:
+def describe_data(data: DataSource, now: datetime | None = None) -> str:
     """The current time and home (from context.json), the period and places with data (index.json).
+
+    `now` replaces the time from context.json (the NOW variable, see trigger.py).
 
     Returns "" for whatever cannot be loaded: the tools still work, the model just knows less.
     """
@@ -17,8 +19,8 @@ def describe_data(data: DataSource) -> str:
     # (context.json, 2026-10-29T07:20), not the date on your computer. The data only covers
     # 26 Oct - 8 Nov 2026, so with the real date every question about today or tomorrow found
     # no data. If "today" in an answer looks wrong, check "now" in context.json; if the agent
-    # should use the real date again, remove this block.
-    now = _parse(context.get("now"), datetime.fromisoformat)
+    # should use the real date again, remove this block. NOW=2026-10-29T23:10 sets another time.
+    now = now or _parse(context.get("now"), datetime.fromisoformat)
     if now:
         lines.append(f"It is now {now:%A, %d %B %Y, %H:%M} ({now:%Y-%m-%d}). Use this for today, "
                      "tomorrow, weekdays and other relative dates, not your own clock. "

@@ -14,6 +14,10 @@ class AppointmentStore(Protocol):
         """Saves one appointment for good."""
         ...
 
+    def read_all(self) -> list[dict]:
+        """All saved appointments, oldest first."""
+        ...
+
 
 class LocalCalendar:
     """Appends appointments to a JSONL file, creating the folder on the first write."""

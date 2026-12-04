@@ -1,12 +1,14 @@
-"""Entry point: python -m agent "<task>" answers one task; without a task it starts a chat.
+"""Entry point: python -m agent "<task>" answers one task; without a task it starts a chat;
+python -m agent --trigger runs once without a task and acts only on a signal (see trigger.py).
 
 CONDITION=preview or CONDITION=direct must be set (see oversight.py); without it the agent
 does not start.
 """
 import sys
 import time
+from datetime import datetime
 
-from .config import RunSettings, load_config, load_run_settings
+from .config import RunSettings, load_config, load_run_settings, now_override
 from .data import HttpDataSource
 from .facts import describe_data
 from .local_calendar import LocalCalendar
@@ -15,6 +17,9 @@ from .model import ChatModel, OpenAIChatModel
 from .oversight import Oversight, make_oversight
 from .runlog import RunLog
 from .tools import ALL_TOOLS, Toolbox
+from .trigger import ContextError, decide, load_context, parse_now, task_for
+
+TRIGGER_FLAG = "--trigger"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,13 +29,21 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     argv = sys.argv[1:] if argv is None else argv
-    task = " ".join(argv) or None
+    triggered = TRIGGER_FLAG in argv
+    task = None if triggered else (" ".join(argv) or None)
+    origin = "trigger" if triggered else "request"
 
     try:
         settings = load_run_settings()
     except RuntimeError as err:  # no or unknown CONDITION: stop before anything runs
-        return _fail(RunLog(), task, str(err), reason="config", steps=0, duration_ms=0)
+        return _fail(RunLog(origin=origin), task, str(err), reason="config", steps=0, duration_ms=0)
 
+    if triggered:
+        if argv != [TRIGGER_FLAG]:
+            return _fail(RunLog(condition=settings.condition, origin=origin), None,
+                         f"{TRIGGER_FLAG} takes no task: the agent decides from the context.",
+                         reason="usage", steps=0, duration_ms=0)
+        return trigger(settings)
     if task is None:
         return chat(settings)
     return ask(task, settings)
@@ -88,24 +101,72 @@ def ask(task: str, settings: RunSettings) -> int:
     return answer_task(task, model, toolbox, log, facts=facts, oversight=oversight)
 
 
-def _connect(log: RunLog) -> tuple[ChatModel, Toolbox, str]:
-    """Model, tools and system-prompt facts from the configuration. RuntimeError if settings are missing."""
+def trigger(settings: RunSettings) -> int:
+    """--trigger: one run without a task, as a cron entry would start it.
+
+    The code decides from context.json whether there is anything to do (trigger.decide); the
+    model is only called when there is a signal outside the quiet hours. Every log line has
+    origin "trigger"; the "trigger" event holds the time, the signals and the decision.
+    """
+    start = time.perf_counter()
+    log = RunLog(condition=settings.condition, origin="trigger")
+    try:
+        config = load_config()
+        log.model = config.model
+        context = load_context(HttpDataSource(config.data_base_url), now_override())
+    except RuntimeError as err:  # also ContextError
+        reason = "context" if isinstance(err, ContextError) else "config"
+        return _fail(log, None, str(err), reason=reason, steps=0, duration_ms=elapsed_ms(start))
+
+    decision = decide(context)
+    start_q, end_q = context.quiet_hours
+    log.write("trigger", now=f"{context.now:%Y-%m-%dT%H:%M}", now_from=context.now_from,
+              quiet_hours=[f"{start_q:%H:%M}", f"{end_q:%H:%M}"], signals=list(context.signals),
+              decision=decision.reason)
+    if not decision.act:
+        print(decision.message)
+        log.write("final", duration_ms=elapsed_ms(start), steps=0, answer=decision.message)
+        return 0
+
+    try:
+        model, toolbox, facts = _connect(log, now=context.now, no_overlaps=True)
+    except RuntimeError as err:
+        return _fail(log, None, str(err), reason="config", steps=0, duration_ms=elapsed_ms(start))
+    oversight = make_oversight(settings.condition, log, auto_approve=settings.auto_approve)
+    codes = [answer_task(task_for(signal, context.now), model, toolbox, log, facts=facts,
+                         oversight=oversight, signal=signal)
+             for signal in context.signals]  # each signal is its own task and conversation
+    return max(codes)
+
+
+def _connect(log: RunLog, now: datetime | None = None,
+             no_overlaps: bool = False) -> tuple[ChatModel, Toolbox, str]:
+    """Model, tools and system-prompt facts from the configuration. RuntimeError if settings are missing.
+
+    `now` is the current time for the facts; without it, NOW or else now from context.json.
+    """
     config = load_config()
     log.model = config.model
+    if now is None and (override := now_override()):
+        now = parse_now(override, "NOW")
     model = OpenAIChatModel(
         base_url=config.openai_base_url, api_key=config.openai_api_key, model=config.model
     )
     data = HttpDataSource(config.data_base_url)
-    return model, Toolbox(ALL_TOOLS, data, calendar=LocalCalendar()), describe_data(data)
+    toolbox = Toolbox(ALL_TOOLS, data, calendar=LocalCalendar(), no_overlaps=no_overlaps)
+    return model, toolbox, describe_data(data, now=now)
 
 
 def answer_task(task: str, model: ChatModel, toolbox: Toolbox, log: RunLog,
                 max_steps: int = MAX_STEPS, facts: str = "",
                 messages: list[dict] | None = None, oversight: Oversight | None = None,
-                prefix: str = "") -> int:
-    """Runs one task. Answer to stdout and exit code 0, or error to stderr and exit code 1."""
+                prefix: str = "", signal: dict | None = None) -> int:
+    """Runs one task. Answer to stdout and exit code 0, or error to stderr and exit code 1.
+
+    `signal` is the context signal a triggered task was made from; it is logged with the task.
+    """
     start = time.perf_counter()
-    log.write("user_task", task=task)
+    log.write("user_task", task=task, **({"signal": signal} if signal is not None else {}))
     try:
         answer = run_agent(task, model, toolbox, log, max_steps=max_steps, facts=facts,
                            messages=messages, oversight=oversight)

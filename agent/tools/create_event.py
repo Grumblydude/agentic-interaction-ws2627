@@ -19,6 +19,8 @@ def create_event(args: dict, ctx: ToolContext) -> dict:
     location = optional_text(args, "location")
     if ctx.calendar is None:
         raise ToolError("Creating appointments is not available.")
+    if ctx.no_overlaps:
+        _refuse_overlaps(ctx, day, start, end)
 
     # Same fields as the appointments in the mock data.
     appointment = {
@@ -32,6 +34,23 @@ def create_event(args: dict, ctx: ToolContext) -> dict:
     }
     ctx.calendar.add(appointment)
     return {"created": True, "appointment": appointment}
+
+
+def _refuse_overlaps(ctx: ToolContext, day: str, start: str, end: str) -> None:
+    """ToolError if start-end overlaps an appointment of that day, in the mock data or created
+    earlier. Touching is fine: 10:00-11:00 after an appointment that ends at 10:00."""
+    listed = ctx.data.get_json(f"calendar/{day}.json") or {}
+    existing = [e for e in listed.get("events", []) if isinstance(e, dict)]
+    existing += [a for a in ctx.calendar.read_all() if a.get("date") == day]
+    for other in existing:
+        if other.get("all_day") or not other.get("start") or not other.get("end"):
+            continue
+        if start < other["end"] and other["start"] < end:
+            raise ToolError(
+                f"Nothing was created: {start}-{end} overlaps {other.get('title')!r} "
+                f"({other['start']}-{other['end']}) on {day}. This run was not requested by "
+                "the user, so it must not double-book."
+            )
 
 
 CREATE_EVENT_TOOL = Tool(

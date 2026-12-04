@@ -44,6 +44,12 @@ def load_run_settings() -> RunSettings:
     return RunSettings(condition=condition, auto_approve=os.environ.get("AUTO_APPROVE") == "1")
 
 
+def now_override() -> str | None:
+    """NOW, e.g. 2026-10-29T23:10: replaces now from context.json (exercise 6). None if unset."""
+    _load_env()
+    return os.environ.get("NOW") or None
+
+
 def load_config() -> Config:
     _load_env()
     missing = [name for name in REQUIRED if not os.environ.get(name)]

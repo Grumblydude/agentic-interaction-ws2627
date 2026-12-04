@@ -25,10 +25,14 @@ BOTH = pytest.mark.parametrize("condition", ["preview", "direct"])
 BUFFER_TASK = "Block one hour of buffer for me on 29 Oct 2026 at 17:00."
 
 
-def run_agent_cli(task: str, condition: str = "direct", stdin: str = ""):
+def run_agent_cli(task: str, condition: str = "direct", stdin: str = "", now: str | None = None):
+    """Runs `python -m agent <task>`; task "--trigger" starts a triggered run."""
     before = set(LOG_DIR.glob("*.jsonl"))
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "CONDITION": condition}
     env.pop("AUTO_APPROVE", None)
+    env.pop("NOW", None)
+    if now:
+        env["NOW"] = now
     process = subprocess.run(
         [sys.executable, "-m", "agent", task],
         cwd=REPO_ROOT, input=stdin, capture_output=True, text=True, encoding="utf-8",
@@ -83,6 +87,33 @@ def test_direct_writes_without_asking_and_reports():
     assert "Done:" in process.stderr and "create_event(" in process.stderr
     added = saved_appointments()[before:]
     assert [(a["date"], a["start"]) for a in added] == [("2026-10-29", "17:00")]
+
+
+# --- exercise 6: the context trigger -----------------------------------------------------------
+
+@BOTH
+def test_trigger_with_the_mock_context_reports_and_creates_nothing(condition):
+    """The signal asks for travel time between 10:00 Ulm and 11:00 München; no train fits."""
+    before = len(saved_appointments())
+
+    process, log = run_agent_cli("--trigger", condition)  # no input: preview would deny
+
+    assert process.returncode == 0, process.stderr
+    assert process.stdout.strip()
+    assert {r["origin"] for r in log} == {"trigger"}
+    (trigger,) = [r for r in log if r["event"] == "trigger"]
+    assert trigger["decision"] == "signal" and trigger["signals"][0]["type"] == "travel_time"
+    assert any(r["event"] == "tool_call" and r["tool"] == "get_connections" for r in log)
+    assert len(saved_appointments()) == before
+    assert log[-1]["event"] == "final"
+
+
+def test_trigger_within_quiet_hours_does_nothing():
+    process, log = run_agent_cli("--trigger", "direct", now="2026-10-29T23:10")
+
+    assert process.returncode == 0, process.stderr
+    assert "quiet hours" in process.stdout
+    assert [r["event"] for r in log] == ["trigger", "final"]
 
 
 # --- tasks from exercises 1, 3 and 4 in both conditions (exercise 5 asks for both) -------------

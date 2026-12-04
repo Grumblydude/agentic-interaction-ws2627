@@ -11,10 +11,11 @@ LOG_DIR = REPO_ROOT / "logs"
 
 class RunLog:
     def __init__(self, model: str | None = None, log_dir: Path | None = None,
-                 condition: str | None = None):
+                 condition: str | None = None, origin: str = "request"):
         self.run_id = uuid.uuid4().hex
         self.model = model
         self.condition = condition  # on every line; None if CONDITION was missing or invalid
+        self.origin = origin        # on every line: "request" (a task or the chat) or "trigger"
         log_dir = log_dir or LOG_DIR
         log_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -31,6 +32,7 @@ class RunLog:
             "model": self.model,
             "duration_ms": duration_ms,
             "condition": self.condition,
+            "origin": self.origin,
             **extra,
         }
         with self.path.open("a", encoding="utf-8") as f:

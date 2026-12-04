@@ -19,6 +19,14 @@ def test_gives_the_current_time_of_the_data_with_weekday():
     assert "not your own clock" in facts
 
 
+def test_a_given_time_replaces_the_time_of_the_data():
+    """NOW=... (exercise 6) reaches the model as the current time."""
+    from datetime import datetime
+    facts = describe_data(FakeData({"context.json": CONTEXT}), now=datetime(2026, 10, 29, 23, 10))
+
+    assert "It is now Thursday, 29 October 2026, 23:10" in facts
+
+
 def test_gives_the_period_the_data_covers():
     facts = describe_data(FakeData({"index.json": INDEX}))
 

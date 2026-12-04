@@ -12,10 +12,15 @@ class ToolError(Exception):
 
 @dataclass(frozen=True)
 class ToolContext:
-    """What tools may use: the read-only mock data, and the store new appointments go to."""
+    """What tools may use: the read-only mock data, and the store new appointments go to.
+
+    `no_overlaps`: create_event refuses appointments that overlap existing ones. Set for runs
+    nobody asked for (--trigger), so an unprompted run never double-books.
+    """
 
     data: DataSource
     calendar: AppointmentStore | None = None
+    no_overlaps: bool = False
 
 
 # A handler gets the parsed arguments and the context and returns a JSON-serialisable dict.
@@ -51,13 +56,13 @@ class Toolbox:
     """The tools of one run, together with the data they read and the store they write to."""
 
     def __init__(self, tools: Iterable[Tool], data: DataSource,
-                 calendar: AppointmentStore | None = None):
+                 calendar: AppointmentStore | None = None, no_overlaps: bool = False):
         self._tools: dict[str, Tool] = {}
         for tool in tools:
             if tool.name in self._tools:
                 raise ValueError(f"Duplicate tool name {tool.name!r}.")
             self._tools[tool.name] = tool
-        self._context = ToolContext(data=data, calendar=calendar)
+        self._context = ToolContext(data=data, calendar=calendar, no_overlaps=no_overlaps)
 
     def schemas(self) -> list[dict]:
         return [tool.schema() for tool in self._tools.values()]
