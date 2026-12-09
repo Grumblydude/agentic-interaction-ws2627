@@ -18,9 +18,13 @@ from agent.tools import ALL_TOOLS, Toolbox
 TASK = "Block one hour of buffer for me on 29 Oct 2026 at 17:00."
 
 
-def buffer_model() -> ScriptedModel:
-    """Looks at the day, creates the buffer, then answers."""
-    return ScriptedModel(calendar_calls("2026-10-29"), create_event_calls(BUFFER), answer("Done."))
+OVERLAPPING = {**BUFFER, "start": "09:30", "end": "10:30"}  # DAY_29 has the standup 09:00-10:00
+
+
+def buffer_model(appointment: dict = BUFFER) -> ScriptedModel:
+    """Looks at the day, creates the appointment, then answers."""
+    return ScriptedModel(calendar_calls("2026-10-29"), create_event_calls(appointment),
+                         answer("Done."))
 
 
 def run(monkeypatch, tmp_path, model, toolbox, *, condition, stdin="", auto_approve=False):
@@ -164,11 +168,13 @@ def without_new_ids(requests: list[list[dict]]) -> list[list[dict]]:
     return cleaned
 
 
-def test_both_conditions_send_the_model_exactly_the_same(monkeypatch, tmp_path, data):
-    """Same system prompt, same tools, same messages: only what the user sees differs."""
+@pytest.mark.parametrize("appointment", [BUFFER, OVERLAPPING], ids=["plain", "with-warning"])
+def test_both_conditions_send_the_model_exactly_the_same(monkeypatch, tmp_path, data, appointment):
+    """Same system prompt, same tools, same messages, warnings included: only what the user
+    sees differs."""
     models = {}
     for condition in ("preview", "direct"):
-        models[condition] = buffer_model()
+        models[condition] = buffer_model(appointment)
         toolbox = Toolbox(ALL_TOOLS, data, calendar=LocalCalendar(tmp_path / condition / "c.jsonl"))
         log_dir = tmp_path / f"logs-{condition}"
         log_dir.mkdir()
@@ -178,6 +184,20 @@ def test_both_conditions_send_the_model_exactly_the_same(monkeypatch, tmp_path, 
     assert preview.requests[0][0] == direct.requests[0][0]  # system prompt
     assert preview.tool_schemas == direct.tool_schemas
     assert without_new_ids(preview.requests) == without_new_ids(direct.requests)
+
+
+@pytest.mark.parametrize("condition, stdin", [("preview", "y\n"), ("direct", "")])
+def test_both_conditions_show_the_user_a_warning(monkeypatch, tmp_path, toolbox, calendar, capsys,
+                                                 condition, stdin):
+    """Preview before asking, direct in the report; the appointment is created either way."""
+    code, log = run(monkeypatch, tmp_path, buffer_model(OVERLAPPING), toolbox,
+                    condition=condition, stdin=stdin)
+
+    assert code == 0
+    assert "Warning: It overlaps 'Standup' (09:00-10:00)" in capsys.readouterr().err
+    (call,) = [r for r in log if r["event"] == "tool_call" and r["tool"] == "create_event"]
+    assert call["warnings"] == ["It overlaps 'Standup' (09:00-10:00) on 2026-10-29."]
+    assert len(calendar.read_all()) == 1
 
 
 def test_system_prompt_does_not_name_a_condition():

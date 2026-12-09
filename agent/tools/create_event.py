@@ -2,25 +2,73 @@
 
 This tool writes. It is listed in IRREVERSIBLE_TOOLS (agent/tools/__init__.py), so in the preview
 condition it only runs after the user said yes.
+
+Before writing, `check_event` looks for problems the code can decide for certain: an overlap
+with an appointment of that day (mock data or created earlier), a start in the past, a day the
+calendar has no data for. These are warnings: the appointment is still created, and the warnings
+go to the model and the user (preview shows them before asking, direct in its report). In a
+strict run (--trigger, nobody asked for it) every warning is a refusal instead.
 """
 import uuid
+from datetime import datetime
 
+from ..data import DataError
 from .args import optional_text, require_date, require_text, require_time
 from .base import Tool, ToolContext, ToolError
 
 
-def create_event(args: dict, ctx: ToolContext) -> dict:
+def _validated(args: dict) -> tuple[str, str, str]:
     day = require_date(args)
     start = require_time(args, "start")
     end = require_time(args, "end")
     if end <= start:  # HH:MM strings compare like times
         raise ToolError(f"end {end} must be after start {start} on the same day.")
+    return day, start, end
+
+
+def check_event(args: dict, ctx: ToolContext) -> list[str]:
+    """Warnings about the planned appointment. Raises ToolError for invalid arguments."""
+    day, start, end = _validated(args)
+    title = args.get("title")
+    warnings = []
+
+    if ctx.now is not None and datetime.fromisoformat(f"{day}T{start}") < ctx.now:
+        warnings.append(f"{day} {start} is in the past: it is now {ctx.now:%Y-%m-%d %H:%M}.")
+
+    try:
+        listed = ctx.data.get_json(f"calendar/{day}.json")
+    except DataError:
+        listed = None
+    if listed is None:
+        warnings.append(f"The calendar has no data for {day}, so overlaps with appointments "
+                        "there could not be checked.")
+    existing = [e for e in (listed or {}).get("events", []) if isinstance(e, dict)]
+    if ctx.calendar is not None:
+        existing += [a for a in ctx.calendar.read_all() if a.get("date") == day]
+
+    for other in existing:
+        if other.get("all_day") or not other.get("start") or not other.get("end"):
+            continue
+        if not (start < other["end"] and other["start"] < end):
+            continue  # touching (10:00-11:00 after one that ends at 10:00) is fine
+        same = (other["start"], other["end"], other.get("title")) == (start, end, title)
+        what = "is the same as" if same else "overlaps"
+        warnings.append(f"It {what} {other.get('title')!r} ({other['start']}-{other['end']}) "
+                        f"on {day}.")
+    return warnings
+
+
+def create_event(args: dict, ctx: ToolContext) -> dict:
+    day, start, end = _validated(args)
     title = require_text(args, "title")
     location = optional_text(args, "location")
     if ctx.calendar is None:
         raise ToolError("Creating appointments is not available.")
-    if ctx.no_overlaps:
-        _refuse_overlaps(ctx, day, start, end)
+
+    warnings = check_event(args, ctx)
+    if warnings and ctx.strict:
+        raise ToolError("Nothing was created: " + " ".join(warnings) + " Nobody asked for this "
+                        "run, so it creates nothing with a problem.")
 
     # Same fields as the appointments in the mock data.
     appointment = {
@@ -33,24 +81,11 @@ def create_event(args: dict, ctx: ToolContext) -> dict:
         "location": location,
     }
     ctx.calendar.add(appointment)
-    return {"created": True, "appointment": appointment}
-
-
-def _refuse_overlaps(ctx: ToolContext, day: str, start: str, end: str) -> None:
-    """ToolError if start-end overlaps an appointment of that day, in the mock data or created
-    earlier. Touching is fine: 10:00-11:00 after an appointment that ends at 10:00."""
-    listed = ctx.data.get_json(f"calendar/{day}.json") or {}
-    existing = [e for e in listed.get("events", []) if isinstance(e, dict)]
-    existing += [a for a in ctx.calendar.read_all() if a.get("date") == day]
-    for other in existing:
-        if other.get("all_day") or not other.get("start") or not other.get("end"):
-            continue
-        if start < other["end"] and other["start"] < end:
-            raise ToolError(
-                f"Nothing was created: {start}-{end} overlaps {other.get('title')!r} "
-                f"({other['start']}-{other['end']}) on {day}. This run was not requested by "
-                "the user, so it must not double-book."
-            )
+    result = {"created": True, "appointment": appointment}
+    if warnings:
+        result["warnings"] = warnings
+        result["message"] = "Created, but tell the user about the warnings."
+    return result
 
 
 CREATE_EVENT_TOOL = Tool(
@@ -58,7 +93,8 @@ CREATE_EVENT_TOOL = Tool(
     description=(
         "Creates an appointment in the user's calendar and saves it right away. "
         "Use it only when the user asks to add, block or schedule something. "
-        "New appointments are saved separately and do not show up in get_calendar_day."
+        "New appointments are saved separately and do not show up in get_calendar_day. "
+        "The result lists warnings, e.g. an overlap with another appointment."
     ),
     parameters={
         "type": "object",
@@ -73,4 +109,5 @@ CREATE_EVENT_TOOL = Tool(
         "additionalProperties": False,
     },
     handler=create_event,
+    check=check_event,
 )

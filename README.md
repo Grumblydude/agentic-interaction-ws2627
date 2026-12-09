@@ -120,9 +120,9 @@ the model. Then the code, not the model, decides (`agent/trigger.py`):
 
 Quiet hours are checked first, so a signal never breaks them. `CONDITION` still decides whether
 the agent asks before `create_event` (preview) or acts and reports (direct). In a triggered run,
-`create_event` also refuses any appointment that overlaps one already in the calendar (mock data
-or `var/calendar.jsonl`). An unprompted run therefore never double-books, and a second run does
-not add the same block again.
+every warning of `create_event` (see *Checks and warnings* below) is a refusal: an unprompted run
+never double-books, never creates an appointment in the past, and a second run does not add the
+same block again.
 
 **With the mock data**, the signal says there is no travel time between the standup in Ulm
 (until 10:00) and the workshop visit in München (from 11:00). Every train Ulm → München on
@@ -163,6 +163,47 @@ One tool writes, and it never touches the mock data:
 Calendar lookups still read only the mock data, so a created appointment does not show up in
 `get_calendar_day`. Times are `HH:MM` (24 h), the end must be after the start on the same day;
 invalid arguments write nothing and go back to the model as an error.
+
+### Checks and warnings: code or model?
+
+Rule of thumb: what can be decided for certain from the data and the clock is checked in code;
+what needs interpretation of free text or of the user's intent is left to the model.
+
+Before `create_event` writes, the code checks the appointment (`check_event` in
+`agent/tools/create_event.py`) and warns about:
+
+| Warning | Example |
+|---|---|
+| Overlap with an appointment of that day, in the mock data or created before | "It overlaps 'Standup Projektteam' (09:00-10:00) on 2026-10-29." |
+| The same appointment again | "It is the same as 'Buffer' (17:00-18:00) on 2026-10-29." |
+| Start before `now` (context.json or `NOW`) | "2026-10-29 07:00 is in the past: it is now 2026-10-29 07:20." |
+| A day the calendar has no data for | "... overlaps with appointments there could not be checked." |
+
+Touching appointments (10:00-11:00 after one that ends at 10:00) and all-day events are fine.
+
+- **A request** still creates the appointment: the user asked, maybe on purpose. The warnings go
+  into the tool result (so the model tells the user) and to the user directly. Preview shows them
+  in the plan and in the question, before the yes or no. Direct lists them in its report
+  (`ok, with warnings`). The model gets the same in both conditions.
+- **A triggered run** (`--trigger`) refuses instead: nobody is there to weigh the warning. Preview
+  does not ask about a call that will be refused; the plan marks it `[will be refused]`.
+- The log has the warnings on the `tool_call` and on the `approval_request`.
+
+`get_connections` also marks trains of today that left before `now` with `"departed": true`, so
+leaving them out no longer depends on the model comparing times.
+
+Left to the model, on purpose:
+
+| Question | Why not in code |
+|---|---|
+| Is there enough time to travel between two appointments? | Locations are free text (`O27/3302`, `Muenchen, Werk 2`); mapping them to cities is interpretation |
+| Does a planned travel block match a real train? | The code does not know what an appointment is for |
+| What does a signal mean, what would solve it? | Free text in the data; the code only decides *whether* to act |
+| Which language, which details matter in the answer? | Depends on the question |
+
+Calendar lookups still read only the mock data (exercise 5), so the model cannot see appointments
+it created. The overlap check reads `var/calendar.jsonl` itself, which closes that gap for writing.
+The signal note is passed to the model marked as information, not as an instruction.
 
 At startup the agent reads `index.json` and `context.json` and adds what it finds to the system
 prompt (`agent/facts.py`). Nothing of it is written into the code:
@@ -295,8 +336,8 @@ cost no tokens. GitHub Actions runs them on every push (`.github/workflows/tests
 |---|---|
 | `tests/test_trigger.py` | The pass criteria of exercise 6 through `main(["--trigger"])`: quiet hours (with `NOW` and from the context), no signal, signal to task, nothing created without a feasible train, `origin` and `signal` in the log |
 | `tests/test_conditions.py` | The pass criteria of exercise 5 through `main()`: asking, denial, report, same prompt and tools in both conditions, no run without `CONDITION` |
-| `tests/test_oversight.py` | The approval step on its own: plan, questions, answers, `AUTO_APPROVE`, approval events |
-| `tests/test_create_event.py` | Writing appointments, argument checks, mock data untouched, no overlaps in triggered runs |
+| `tests/test_oversight.py` | The approval step on its own: plan, questions, answers, `AUTO_APPROVE`, approval events, warnings in plan, question and report |
+| `tests/test_create_event.py` | Writing appointments, argument checks, mock data untouched, warnings (overlap, duplicate, past, unknown day), refusals in triggered runs |
 | `tests/test_loop.py` | Several steps, two different tools in one task, step limit, every kind of error along the way |
 | `tests/test_cli.py` | Exit codes, stdout/stderr and the last log line; the chat keeps one conversation |
 | `tests/test_tools.py` | Calendar tool, argument checks, toolbox error handling |
@@ -332,6 +373,7 @@ arguments, and how it ended.
 | `"What's the weather tomorrow?"` | `get_weather` for `2026-10-30`, the day after the data's "now" |
 | `"What is on 29 Oct 2026 and on 30 Oct 2026?"` | Two `get_calendar_day` calls, then `final` |
 | `"Was steht am 29.10.2026 im Kalender?"` | The question from exercise 1: one call, then `final` |
+| `"Block 30 minutes for me on 29 Oct 2026 at 9:30."` | `tool_call` with `warnings` (overlaps the standup); preview shows it before asking, direct in its report; the answer mentions it |
 | `--trigger` | `trigger` with `decision: "signal"`, `get_calendar_day` and `get_connections`, no `create_event` that succeeded, `final` saying no train fits; `origin: "trigger"` on every line |
 | `--trigger` with `NOW=2026-10-29T23:10` | Only `trigger` (`decision: "quiet_hours"`) and `final`; no model call |
 | `"What is on 29 Oct 2026 and on 24 Dec 2026?"` | One result with `no_data: true`; the answer says 24 Dec could not be checked, not that it is free |

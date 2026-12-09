@@ -136,3 +136,47 @@ def test_unsupervised_runs_everything_silently(capsys):
     assert unsupervised.approve(1, CREATE)
     unsupervised.after_step(1, [])
     assert capsys.readouterr() == ("", "")
+
+
+# --- warnings from the tool (Toolbox.check) ----------------------------------------------------
+
+OVERLAP = "It overlaps 'Standup' (09:00-10:00) on 2026-10-29."
+WARNED = PlannedCall("create_event", {**BUFFER, "start": "09:30", "end": "10:30"}, warnings=(OVERLAP,))
+
+
+def test_preview_shows_warnings_in_the_plan_and_in_the_question(log):
+    out, answers = io.StringIO(), Answers("n")
+    preview = PreviewOversight(log, ask=answers, out=out)
+
+    preview.before_step(1, [WARNED])
+    preview.approve(1, WARNED)
+
+    assert f"       Warning: {OVERLAP}" in out.getvalue().splitlines()
+    (question,) = answers.questions
+    assert question.endswith(f"?\n  Warning: {OVERLAP}\n[y/N] ")
+    request = read_log(log.path)[0]
+    assert (request["event"], request["warnings"]) == ("approval_request", [OVERLAP])
+
+
+def test_preview_does_not_ask_about_a_call_the_tool_will_refuse(log):
+    blocked = PlannedCall(WARNED.name, WARNED.args, warnings=WARNED.warnings, blocked=True)
+    out = io.StringIO()
+    preview = PreviewOversight(log, ask=never_asked, out=out)
+
+    preview.before_step(1, [blocked])
+
+    assert preview.approve(1, blocked)  # runs, and the tool refuses it
+    assert "[will be refused]" in out.getvalue()
+    assert log_events(log) == []
+
+
+def test_direct_reports_warnings_of_created_appointments():
+    out = io.StringIO()
+    outcome = ToolOutcome(True, {"created": True, "warnings": [OVERLAP]})
+
+    DirectOversight(out=out).after_step(1, [(WARNED, outcome)])
+
+    assert out.getvalue().splitlines()[1:] == [
+        f"  1. {WARNED.describe()} - ok, with warnings",
+        f"       Warning: {OVERLAP}",
+    ]

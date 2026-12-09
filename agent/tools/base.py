@@ -1,5 +1,6 @@
 """What a tool is, and the toolbox that runs tools by name for the agent loop."""
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Callable, Iterable
 
 from ..data import DataError, DataSource
@@ -14,17 +15,21 @@ class ToolError(Exception):
 class ToolContext:
     """What tools may use: the read-only mock data, and the store new appointments go to.
 
-    `no_overlaps`: create_event refuses appointments that overlap existing ones. Set for runs
-    nobody asked for (--trigger), so an unprompted run never double-books.
+    `now`: the current time of the data (or NOW), e.g. to warn about appointments in the past.
+    `strict`: a warning becomes a refusal. Set for runs nobody asked for (--trigger): with
+    nobody there to weigh a warning, the run must not create anything questionable.
     """
 
     data: DataSource
     calendar: AppointmentStore | None = None
-    no_overlaps: bool = False
+    now: datetime | None = None
+    strict: bool = False
 
 
 # A handler gets the parsed arguments and the context and returns a JSON-serialisable dict.
 Handler = Callable[[dict, ToolContext], dict]
+# A check gets the same and returns warnings about the call, without carrying it out.
+Check = Callable[[dict, ToolContext], list[str]]
 
 
 @dataclass(frozen=True)
@@ -33,6 +38,7 @@ class Tool:
     description: str
     parameters: dict  # JSON schema of the arguments, shown to the model
     handler: Handler
+    check: Check | None = None  # optional: warnings the user sees before deciding (oversight.py)
 
     def schema(self) -> dict:
         """The tool description in the format of the chat completions API."""
@@ -56,16 +62,32 @@ class Toolbox:
     """The tools of one run, together with the data they read and the store they write to."""
 
     def __init__(self, tools: Iterable[Tool], data: DataSource,
-                 calendar: AppointmentStore | None = None, no_overlaps: bool = False):
+                 calendar: AppointmentStore | None = None, now: datetime | None = None,
+                 strict: bool = False):
         self._tools: dict[str, Tool] = {}
         for tool in tools:
             if tool.name in self._tools:
                 raise ValueError(f"Duplicate tool name {tool.name!r}.")
             self._tools[tool.name] = tool
-        self._context = ToolContext(data=data, calendar=calendar, no_overlaps=no_overlaps)
+        self._context = ToolContext(data=data, calendar=calendar, now=now, strict=strict)
+
+    @property
+    def strict(self) -> bool:
+        return self._context.strict
 
     def schemas(self) -> list[dict]:
         return [tool.schema() for tool in self._tools.values()]
+
+    def check(self, name: str, args: dict) -> tuple[str, ...]:
+        """Warnings about a planned call, before it runs. Never raises: whatever cannot be
+        checked here (unknown tool, invalid arguments) is reported when the call runs."""
+        tool = self._tools.get(name)
+        if tool is None or tool.check is None:
+            return ()
+        try:
+            return tuple(tool.check(args, self._context))
+        except Exception:
+            return ()
 
     def run(self, name: str, args: dict) -> ToolOutcome:
         """Runs one tool call. Never raises: every failure becomes an outcome the model can react to."""

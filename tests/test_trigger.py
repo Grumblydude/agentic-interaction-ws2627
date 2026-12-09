@@ -126,7 +126,7 @@ def run_trigger(monkeypatch, tmp_path, calendar, *, context=TRIGGER_CONTEXT, mod
     def connect(log, **options):
         connected.append(options)
         return model, Toolbox(ALL_TOOLS, data, calendar=calendar,
-                              no_overlaps=options.get("no_overlaps", False)), ""
+                              strict=options.get("strict", False)), ""
 
     monkeypatch.setattr(agent.runlog, "LOG_DIR", tmp_path)
     monkeypatch.setattr(cli, "load_config", lambda: CONFIG)
@@ -208,7 +208,7 @@ def test_a_signal_becomes_a_task_and_the_run_is_marked_as_triggered(
     assert trigger_record(log)["decision"] == "signal"
     (task,) = [r for r in log if r["event"] == "user_task"]
     assert task["signal"] == TRAVEL_SIGNAL and TRAVEL_SIGNAL["note"] in task["task"]
-    assert connected == [{"now": datetime(2026, 10, 29, 7, 20), "no_overlaps": True}]
+    assert connected == [{"now": datetime(2026, 10, 29, 7, 20), "strict": True}]
     assert log[-1]["event"] == "final"
 
 

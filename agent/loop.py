@@ -103,14 +103,19 @@ def _run_step(calls: Sequence[ToolCall], toolbox: Toolbox, oversight: Oversight,
     NOT_APPROVED as its result and keeps planning.
     """
     parsed = [(call, *_parse_arguments(call.arguments)) for call in calls]
-    planned = [PlannedCall(call.name, args, invalid=problem is not None)
-               for call, args, problem in parsed]
+    planned = []
+    for call, args, problem in parsed:
+        warnings = () if problem else toolbox.check(call.name, args)
+        planned.append(PlannedCall(call.name, args, invalid=problem is not None,
+                                   warnings=warnings, blocked=bool(warnings) and toolbox.strict))
     oversight.before_step(step, planned)
 
     done: list[tuple[PlannedCall, ToolOutcome]] = []
     tool_messages = []
     for (call, args, problem), plan in zip(parsed, planned):
         extra = {"raw_arguments": call.arguments} if problem else {}
+        if plan.warnings:
+            extra["warnings"] = list(plan.warnings)
         log.write("tool_call", tool=call.name, args=args, duration_ms=model_ms, step=step, **extra)
 
         if problem:

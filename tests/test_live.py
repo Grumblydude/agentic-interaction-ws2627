@@ -89,6 +89,18 @@ def test_direct_writes_without_asking_and_reports():
     assert [(a["date"], a["start"]) for a in added] == [("2026-10-29", "17:00")]
 
 
+def test_direct_creates_an_overlap_but_warns_about_it():
+    """The standup is 09:00-10:00: the block is created, and the report and answer say so."""
+    before = len(saved_appointments())
+
+    process, log = run_agent_cli("Block 30 minutes for me on 29 Oct 2026 at 9:30.", "direct")
+
+    assert process.returncode == 0, process.stderr
+    assert "Warning: It overlaps 'Standup" in process.stderr
+    assert [(a["date"], a["start"]) for a in saved_appointments()[before:]] == [("2026-10-29", "09:30")]
+    assert re.search(r"overlap|standup|conflict|clash", process.stdout, re.IGNORECASE), process.stdout
+
+
 # --- exercise 6: the context trigger -----------------------------------------------------------
 
 @BOTH
@@ -149,7 +161,9 @@ def test_trip_and_weather_need_two_different_tools(condition):
     assert log[-1]["event"] == "final"
     answer = process.stdout
     assert re.search(r"\b\d{1,2}:\d{2}\b|\bICE\b|\bRE\b", answer), answer
-    assert re.search(r"umbrella|rain|shower|°", answer, re.IGNORECASE), answer
+    # The sheet asks that the weather is named, not in which language: the model sometimes
+    # switches to the language of the (German) data.
+    assert re.search(r"umbrella|rain|shower|°|regen|schauer|schirm", answer, re.IGNORECASE), answer
 
 
 def results_of(log, tool: str) -> list[dict]:

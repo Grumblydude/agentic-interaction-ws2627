@@ -46,6 +46,11 @@ def describe_data(data: DataSource, now: datetime | None = None) -> str:
     return "\n".join(lines)
 
 
+def data_now(data: DataSource) -> datetime | None:
+    """now from context.json, or None if it is missing or malformed."""
+    return _parse(_load(data, "context.json").get("now"), datetime.fromisoformat)
+
+
 def _load(data: DataSource, path: str) -> dict:
     try:
         document = data.get_json(path)

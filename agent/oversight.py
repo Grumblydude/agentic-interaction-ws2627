@@ -34,6 +34,8 @@ class PlannedCall:
     name: str
     args: dict
     invalid: bool = False  # the model wrote arguments that are not valid JSON
+    warnings: tuple[str, ...] = ()  # problems the tool found before running (Toolbox.check)
+    blocked: bool = False  # the tool will refuse it (strict run with warnings): nothing to ask
 
     def describe(self) -> str:
         if self.invalid:
@@ -95,15 +97,18 @@ class PreviewOversight:
     def before_step(self, step, calls):
         lines = ["Plan:"]
         for number, call in enumerate(calls, 1):
-            note = "  [asks first]" if self._needs_approval(call) else ""
+            note = ("  [will be refused]" if call.blocked
+                    else "  [asks first]" if self._needs_approval(call) else "")
             lines.append(f"  {number}. {call.describe()}{note}")
+            lines.extend(f"       Warning: {warning}" for warning in call.warnings)
         self._print("\n".join(lines))
 
     def approve(self, step, call):
         if not self._needs_approval(call):
             return True
 
-        self._log.write("approval_request", tool=call.name, args=call.args, step=step)
+        extra = {"warnings": list(call.warnings)} if call.warnings else {}
+        self._log.write("approval_request", tool=call.name, args=call.args, step=step, **extra)
         if self._auto_approve:
             self._log.write("approval_granted", tool=call.name, args=call.args, step=step,
                             auto=True, answer=None)
@@ -111,7 +116,10 @@ class PreviewOversight:
             return True
 
         start = time.perf_counter()
-        answer = self._ask(f"Run {call.describe()}? [y/N] ")
+        # Warnings come right before the decision, so the user weighs them when answering.
+        warned = "".join(f"\n  Warning: {warning}" for warning in call.warnings)
+        separator = "\n" if warned else " "
+        answer = self._ask(f"Run {call.describe()}?{warned}{separator}[y/N] ")
         approved = answer is not None and answer.lower() in _YES
         event = "approval_granted" if approved else "approval_denied"
         self._log.write(event, tool=call.name, args=call.args, step=step, auto=False,
@@ -124,9 +132,9 @@ class PreviewOversight:
         pass
 
     def _needs_approval(self, call: PlannedCall) -> bool:
-        # The approval step decides on irreversible tools only. A call with broken arguments
-        # does not run anyway, so it needs no question.
-        return call.name in self._irreversible and not call.invalid
+        # The approval step decides on irreversible tools only. A call with broken arguments,
+        # or one the tool will refuse, does not run anyway, so it needs no question.
+        return call.name in self._irreversible and not call.invalid and not call.blocked
 
     def _print(self, text: str) -> None:
         print(text, file=self._out or sys.stderr, flush=True)
@@ -147,8 +155,13 @@ class DirectOversight:
     def after_step(self, step, done):
         lines = ["Done:"]
         for number, (call, outcome) in enumerate(done, 1):
-            status = "ok" if outcome.ok else f"failed: {outcome.result.get('error', 'unknown error')}"
+            warnings = (outcome.result.get("warnings") or []) if outcome.ok else []
+            if not outcome.ok:
+                status = f"failed: {outcome.result.get('error', 'unknown error')}"
+            else:
+                status = "ok, with warnings" if warnings else "ok"
             lines.append(f"  {number}. {call.describe()} - {status}")
+            lines.extend(f"       Warning: {warning}" for warning in warnings)
         print("\n".join(lines), file=self._out or sys.stderr, flush=True)
 
 

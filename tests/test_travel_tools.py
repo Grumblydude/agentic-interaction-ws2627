@@ -1,4 +1,6 @@
 """The weather and connections tools: data, gaps without invented values, argument checks."""
+from datetime import datetime
+
 import pytest
 from fakes import CONNECTIONS_ULM_MUC_29, INDEX, WEATHER_MUC_29, FakeData
 
@@ -130,3 +132,23 @@ def test_unreachable_index_is_a_failed_tool_call():
 
 def test_index_fixture_matches_the_real_shape():
     assert set(INDEX["cities"]) == {"ulm", "muenchen"}
+
+
+# --- trains that already left -----------------------------------------------------------------
+
+def connections_at(data, now):
+    toolbox = Toolbox(ALL_TOOLS, data, now=now)
+    return toolbox.run("get_connections", {"origin": "ulm", "destination": "muenchen",
+                                           "date": "2026-10-29"}).result["connections"]
+
+
+def test_trains_of_today_that_left_are_marked_departed(data):
+    (train,) = connections_at(data, datetime(2026, 10, 29, 8, 30))  # ICE 596 left at 08:12
+
+    assert train["departed"] is True
+
+
+def test_later_trains_and_other_days_are_not_marked(data):
+    assert "departed" not in connections_at(data, datetime(2026, 10, 29, 8, 0))[0]
+    assert "departed" not in connections_at(data, datetime(2026, 10, 28, 23, 0))[0]
+    assert "departed" not in connections_at(data, None)[0]

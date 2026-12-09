@@ -10,7 +10,7 @@ from datetime import datetime
 
 from .config import RunSettings, load_config, load_run_settings, now_override
 from .data import HttpDataSource
-from .facts import describe_data
+from .facts import data_now, describe_data
 from .local_calendar import LocalCalendar
 from .loop import MAX_STEPS, AgentError, elapsed_ms, run_agent
 from .model import ChatModel, OpenAIChatModel
@@ -129,7 +129,7 @@ def trigger(settings: RunSettings) -> int:
         return 0
 
     try:
-        model, toolbox, facts = _connect(log, now=context.now, no_overlaps=True)
+        model, toolbox, facts = _connect(log, now=context.now, strict=True)
     except RuntimeError as err:
         return _fail(log, None, str(err), reason="config", steps=0, duration_ms=elapsed_ms(start))
     oversight = make_oversight(settings.condition, log, auto_approve=settings.auto_approve)
@@ -140,10 +140,11 @@ def trigger(settings: RunSettings) -> int:
 
 
 def _connect(log: RunLog, now: datetime | None = None,
-             no_overlaps: bool = False) -> tuple[ChatModel, Toolbox, str]:
+             strict: bool = False) -> tuple[ChatModel, Toolbox, str]:
     """Model, tools and system-prompt facts from the configuration. RuntimeError if settings are missing.
 
-    `now` is the current time for the facts; without it, NOW or else now from context.json.
+    `now` is the current time for the facts and the tools; without it, NOW or else now from
+    context.json. `strict` makes create_event refuse instead of warn (triggered runs).
     """
     config = load_config()
     log.model = config.model
@@ -153,7 +154,8 @@ def _connect(log: RunLog, now: datetime | None = None,
         base_url=config.openai_base_url, api_key=config.openai_api_key, model=config.model
     )
     data = HttpDataSource(config.data_base_url)
-    toolbox = Toolbox(ALL_TOOLS, data, calendar=LocalCalendar(), no_overlaps=no_overlaps)
+    now = now or data_now(data)
+    toolbox = Toolbox(ALL_TOOLS, data, calendar=LocalCalendar(), now=now, strict=strict)
     return model, toolbox, describe_data(data, now=now)
 
 

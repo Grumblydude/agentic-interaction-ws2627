@@ -24,15 +24,29 @@ def get_connections(args: dict, ctx: ToolContext) -> dict:
     if result is None:
         return {"origin": origin, "destination": destination, "date": day,
                 "no_data": True, "message": NO_DATA_MESSAGE}
-    return result
+    return _mark_departed(result, day, ctx)
+
+
+def _mark_departed(result: dict, day: str, ctx: ToolContext) -> dict:
+    """Marks trains of today that left before now with "departed": true. Comparing two
+    times is the code's job; the model only has to leave those trains out."""
+    connections = result.get("connections")
+    if ctx.now is None or day != f"{ctx.now:%Y-%m-%d}" or not isinstance(connections, list):
+        return result
+    now = f"{ctx.now:%H:%M}"
+    marked = [{**c, "departed": True}
+              if isinstance(c, dict) and isinstance(c.get("departure"), str) and c["departure"] < now
+              else c for c in connections]
+    return {**result, "connections": marked}
 
 
 CONNECTIONS_TOOL = Tool(
     name="get_connections",
     description=(
         "Returns the train connections from one place to another on one day: departure, "
-        "arrival, train, number of changes and price in EUR. Use it for questions about "
-        "how to travel between places."
+        "arrival, train, number of changes and price in EUR. Trains of today that have "
+        "already left are marked departed. Use it for questions about how to travel "
+        "between places."
     ),
     parameters={
         "type": "object",
