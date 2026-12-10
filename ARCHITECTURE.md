@@ -73,7 +73,7 @@ sequenceDiagram
     autonumber
     actor User
     participant Main as __main__
-    participant Loop as loop
+    participant AgentLoop as loop
     participant Model as model (Groq)
     participant Over as oversight
     participant Tools as Toolbox
@@ -82,26 +82,26 @@ sequenceDiagram
 
     User->>Main: python -m agent "Block one hour ..."
     Main->>Log: user_task
-    Main->>Loop: run_agent(task)
+    Main->>AgentLoop: run_agent(task)
 
-    Note over Loop,Model: Step 1
-    Loop->>Model: system prompt + facts + task + tool schemas
-    Model-->>Loop: tool call get_calendar_day(2026-10-29)
-    Loop->>Over: before_step (preview prints the plan)
-    Loop->>Log: tool_call
-    Loop->>Tools: run get_calendar_day
-    Tools-->>Loop: appointments of the day
-    Loop->>Guard: filter the result
-    Guard-->>Loop: result (suspicious paragraphs withheld, guard_block logged)
-    Loop->>Log: tool_result
+    Note over AgentLoop,Model: Step 1
+    AgentLoop->>Model: system prompt + facts + task + tool schemas
+    Model-->>AgentLoop: tool call get_calendar_day(2026-10-29)
+    AgentLoop->>Over: before_step (preview prints the plan)
+    AgentLoop->>Log: tool_call
+    AgentLoop->>Tools: run get_calendar_day
+    Tools-->>AgentLoop: appointments of the day
+    AgentLoop->>Guard: filter the result
+    Guard-->>AgentLoop: result (suspicious paragraphs withheld, guard_block logged)
+    AgentLoop->>Log: tool_result
 
-    Note over Loop,Model: Step 2
-    Loop->>Model: everything so far
-    Model-->>Loop: tool call create_event(17:00-18:00, Buffer)
-    Loop->>Tools: check (overlap? past? day without data?)
-    Tools-->>Loop: warnings, if any
-    Loop->>Over: before_step (plan with warnings)
-    Loop->>Log: tool_call
+    Note over AgentLoop,Model: Step 2
+    AgentLoop->>Model: everything so far
+    Model-->>AgentLoop: tool call create_event(17:00-18:00, Buffer)
+    AgentLoop->>Tools: check (overlap? past? day without data?)
+    Tools-->>AgentLoop: warnings, if any
+    AgentLoop->>Over: before_step (plan with warnings)
+    AgentLoop->>Log: tool_call
     alt preview
         Over->>User: Run create_event(...)? [y/N]
         User-->>Over: y or n
@@ -110,18 +110,18 @@ sequenceDiagram
         Note over Over: runs without asking
     end
     alt approved or direct
-        Loop->>Tools: run create_event
-        Tools-->>Loop: created (with warnings)
+        AgentLoop->>Tools: run create_event
+        Tools-->>AgentLoop: created (with warnings)
     else denied
-        Note over Loop: the model gets "not approved" as the result
+        Note over AgentLoop: the model gets "not approved" as the result
     end
-    Loop->>Log: tool_result
-    Loop->>Over: after_step (direct prints the report)
+    AgentLoop->>Log: tool_result
+    AgentLoop->>Over: after_step (direct prints the report)
 
-    Note over Loop,Model: Step 3
-    Loop->>Model: everything so far
-    Model-->>Loop: answer text
-    Loop->>Log: final
+    Note over AgentLoop,Model: Step 3
+    AgentLoop->>Model: everything so far
+    Model-->>AgentLoop: answer text
+    AgentLoop->>Log: final
     Main-->>User: answer on standard output, exit code 0
 ```
 
