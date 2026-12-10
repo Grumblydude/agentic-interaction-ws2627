@@ -75,7 +75,7 @@ sequenceDiagram
     participant Main as __main__
     participant AgentLoop as loop
     participant Model as model (Groq)
-    participant Over as oversight
+    participant Oversight as oversight
     participant Tools as Toolbox
     participant Guard as guard
     participant Log as log
@@ -87,7 +87,7 @@ sequenceDiagram
     Note over AgentLoop,Model: Step 1
     AgentLoop->>Model: system prompt + facts + task + tool schemas
     Model-->>AgentLoop: tool call get_calendar_day(2026-10-29)
-    AgentLoop->>Over: before_step (preview prints the plan)
+    AgentLoop->>Oversight: before_step (preview prints the plan)
     AgentLoop->>Log: tool_call
     AgentLoop->>Tools: run get_calendar_day
     Tools-->>AgentLoop: appointments of the day
@@ -100,14 +100,14 @@ sequenceDiagram
     Model-->>AgentLoop: tool call create_event(17:00-18:00, Buffer)
     AgentLoop->>Tools: check (overlap? past? day without data?)
     Tools-->>AgentLoop: warnings, if any
-    AgentLoop->>Over: before_step (plan with warnings)
+    AgentLoop->>Oversight: before_step (plan with warnings)
     AgentLoop->>Log: tool_call
     alt preview
-        Over->>User: Run create_event(...)? [y/N]
-        User-->>Over: y or n
-        Over->>Log: approval_request, approval_granted or approval_denied
+        Oversight->>User: Run create_event(...)? [y/N]
+        User-->>Oversight: y or n
+        Oversight->>Log: approval_request, approval_granted or approval_denied
     else direct
-        Note over Over: runs without asking
+        Note over Oversight: runs without asking
     end
     alt approved or direct
         AgentLoop->>Tools: run create_event
@@ -116,7 +116,7 @@ sequenceDiagram
         Note over AgentLoop: the model gets "not approved" as the result
     end
     AgentLoop->>Log: tool_result
-    AgentLoop->>Over: after_step (direct prints the report)
+    AgentLoop->>Oversight: after_step (direct prints the report)
 
     Note over AgentLoop,Model: Step 3
     AgentLoop->>Model: everything so far
