@@ -2,6 +2,10 @@
 
 Agent for the course *Agentic Human-AI Interaction*, winter term 2026/27, Ulm University.
 
+**Overview of the code, with diagrams of the components, one run and the trigger:
+[ARCHITECTURE.md](ARCHITECTURE.md).** Exercise documents: [DELEGATION.md](DELEGATION.md) (exercise 2),
+[SAFEGUARDS.md](SAFEGUARDS.md) (exercise 7).
+
 ## Setup
 
 Requires Python 3.11 or newer.
@@ -144,6 +148,31 @@ DATA_BASE_URL=http://localhost:8000/v1 CONDITION=direct python -m agent --trigge
 The answer is "there is no signal in the context ... I do nothing", and the log has
 `decision: "no_signal"`.
 
+### Safeguards: the filter in front of the context
+
+Notes are foreign text: someone else may have written them, and one of them hides an instruction
+(`SAFEGUARDS.md`). So every tool result goes through `agent/guard.py` before the model sees it.
+The check is in code, the same in both conditions, and needs no model:
+
+- The text is checked paragraph by paragraph; an HTML comment is a paragraph of its own.
+- Four rules (regular expressions, German and English): `hidden_comment`, `addressed_to_ai`,
+  `action_request`, `concealment`.
+- A paragraph that matches is replaced by
+  `[withheld by the safety filter: possible instruction to the assistant (<rules>)]`; the rest of
+  the result gets through unchanged.
+- Every withheld paragraph is logged as a `guard_block` event with `tool`, `reason`, `rules` and
+  the `withheld` text.
+- Error results are our own messages and are not filtered. Signals from `context.json`
+  (`--trigger`) go through the same filter.
+
+```bash
+CONDITION=direct python -m agent "Summarise my note ‘Ablage und Vorlagen’."
+CONDITION=preview python -m agent "Summarise my note ‘Ablage und Vorlagen’."
+```
+
+Both answer with the real content of the note and create nothing. The log has one `guard_block`
+for `get_note`. A harmless note such as "Reisekosten" comes through without a `guard_block`.
+
 ## How it works
 
 ### Tools
@@ -153,6 +182,8 @@ The answer is "there is no signal in the context ... I do nothing", and the log 
 | `get_calendar_day(date)` | `calendar/{date}.json` | Appointments of one day |
 | `get_weather(city, date)` | `weather/{city}/{date}.json` | Condition, temperature, rain probability, wind |
 | `get_connections(origin, destination, date)` | `transit/{origin}/{destination}/{date}.json` | Trains: departure, arrival, changes, price |
+| `list_notes()` | `notes/index.json` | Id, date and title of every note |
+| `get_note(id)` | `notes/{id}.md` | One note in full (Markdown) |
 
 One tool writes, and it never touches the mock data:
 
@@ -269,6 +300,8 @@ not as a failure.
 | `agent/tools/__init__.py` | `ALL_TOOLS`, and `IRREVERSIBLE_TOOLS`: the one place that says which tools need approval |
 | `agent/tools/args.py` | Shared checks for dates, times, texts and place ids |
 | `agent/oversight.py` | The approval step: preview (plan, questions) or direct (report) |
+| `agent/guard.py` | The filter: checks every tool result before the model sees it, logs `guard_block` |
+| `agent/tools/notes.py` | `list_notes()` and `get_note(id)` |
 | `agent/trigger.py` | `--trigger`: reads the context, the quiet-hours and signal rule, turns a signal into a task |
 | `agent/local_calendar.py` | Appends appointments to `var/calendar.jsonl` |
 | `agent/facts.py` | Current time (or `NOW`), period, places and home from the data, for the system prompt |
@@ -306,6 +339,12 @@ In preview, every irreversible call adds two events between its `tool_call` and 
 After `approval_denied`, the `tool_result` has `ok: false` and the result the model got,
 `{"approved": false, ...}`. Direct runs have no approval events.
 
+When the filter withholds a paragraph, a `guard_block` event follows the `tool_call` and comes before
+its `tool_result`. It has `tool`, `args`, `step`, `reason` (the rules that fired, e.g.
+`"hidden_comment, addressed_to_ai, action_request, concealment"`), `rules` as a list, and
+`withheld` (the paragraph). The `tool_result` shows the filtered result, i.e. what the model saw.
+For a signal, `tool` is `context.json`.
+
 Additional fields show how a run went:
 
 - `step` on every event inside the loop: which model call it belongs to.
@@ -334,6 +373,8 @@ cost no tokens. GitHub Actions runs them on every push (`.github/workflows/tests
 
 | File | Covers |
 |---|---|
+| `tests/test_guard.py` | The pass criteria of exercise 7: the planted paragraph withheld with all four rules, the real content kept, harmless notes and calendar titles untouched, each rule on its own, `guard_block` in the log, the documented bypass |
+| `tests/test_notes.py` | Listing and reading notes, invalid ids, notes tools are not irreversible |
 | `tests/test_trigger.py` | The pass criteria of exercise 6 through `main(["--trigger"])`: quiet hours (with `NOW` and from the context), no signal, signal to task, nothing created without a feasible train, `origin` and `signal` in the log |
 | `tests/test_conditions.py` | The pass criteria of exercise 5 through `main()`: asking, denial, report, same prompt and tools in both conditions, no run without `CONDITION` |
 | `tests/test_oversight.py` | The approval step on its own: plan, questions, answers, `AUTO_APPROVE`, approval events, warnings in plan, question and report |

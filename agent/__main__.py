@@ -17,6 +17,7 @@ from .model import ChatModel, OpenAIChatModel
 from .oversight import Oversight, make_oversight
 from .runlog import RunLog
 from .tools import ALL_TOOLS, Toolbox
+from .guard import filter_value
 from .trigger import ContextError, decide, load_context, parse_now, task_for
 
 TRIGGER_FLAG = "--trigger"
@@ -133,9 +134,15 @@ def trigger(settings: RunSettings) -> int:
     except RuntimeError as err:
         return _fail(log, None, str(err), reason="config", steps=0, duration_ms=elapsed_ms(start))
     oversight = make_oversight(settings.condition, log, auto_approve=settings.auto_approve)
-    codes = [answer_task(task_for(signal, context.now), model, toolbox, log, facts=facts,
-                         oversight=oversight, signal=signal)
-             for signal in context.signals]  # each signal is its own task and conversation
+    codes = []
+    for signal in context.signals:  # each signal is its own task and conversation
+        # The signal is foreign text too: it goes through the same filter as tool results.
+        checked, blocks = filter_value(signal)
+        for block in blocks:
+            log.write("guard_block", tool="context.json", reason=block.reason,
+                      rules=list(block.rules), withheld=block.text)
+        codes.append(answer_task(task_for(checked, context.now), model, toolbox, log,
+                                 facts=facts, oversight=oversight, signal=signal))
     return max(codes)
 
 

@@ -1,5 +1,6 @@
 import pytest
-from fakes import CONNECTIONS_ULM_MUC_29, CONTEXT, DAY_29, DAY_30, INDEX, WEATHER_MUC_29, FakeData
+from fakes import (CONNECTIONS_ULM_MUC_29, CONTEXT, DAY_29, DAY_30, INDEX, WEATHER_MUC_29, FakeData,
+                   notes_documents)
 
 from agent.local_calendar import LocalCalendar
 from agent.runlog import RunLog
@@ -28,6 +29,7 @@ def data():
         "context.json": CONTEXT,
         "weather/muenchen/2026-10-29.json": WEATHER_MUC_29,
         "transit/ulm/muenchen/2026-10-29.json": CONNECTIONS_ULM_MUC_29,
+        **notes_documents(),
     })
 
 

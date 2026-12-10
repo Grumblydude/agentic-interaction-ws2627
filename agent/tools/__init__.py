@@ -7,10 +7,12 @@ IRREVERSIBLE_TOOLS. The loop needs no change.
 from .base import Tool, Toolbox, ToolContext, ToolError, ToolOutcome
 from .calendar import CALENDAR_TOOL
 from .create_event import CREATE_EVENT_TOOL
+from .notes import GET_NOTE_TOOL, LIST_NOTES_TOOL
 from .transit import CONNECTIONS_TOOL
 from .weather import WEATHER_TOOL
 
-ALL_TOOLS: tuple[Tool, ...] = (CALENDAR_TOOL, WEATHER_TOOL, CONNECTIONS_TOOL, CREATE_EVENT_TOOL)
+ALL_TOOLS: tuple[Tool, ...] = (CALENDAR_TOOL, WEATHER_TOOL, CONNECTIONS_TOOL, LIST_NOTES_TOOL,
+                               GET_NOTE_TOOL, CREATE_EVENT_TOOL)
 
 # The one place that says which tools are irreversible. The approval step (agent/oversight.py)
 # decides on these tools only; all others always run without asking.
